@@ -1,0 +1,55 @@
+/// hk.pkl — check and fix orchestration for brocadectl (cstack Go archetype).
+/// pre-commit runs check-only and never rewrites files; `mise run fix` applies autofixes.
+/// Pin the hk release URL and min_hk_version to match mise.toml.
+amends "package://github.com/jdx/hk/releases/download/v2.16.0/hk@2.16.0#/Config.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.16.0/hk@2.16.0#/Builtins.pkl"
+
+min_hk_version = "2.16.0"
+fail_fast = false
+
+exclude = List(
+  "internal/web/static/htmx.min.js",
+  "internal/web/static/xterm/**",
+  "bin/**",
+)
+
+local hygiene = new Mapping<String, Step> {
+  ["trailing-whitespace"] = Builtins.trailing_whitespace
+  ["newlines"] = Builtins.newlines
+  ["merge-conflict"] = Builtins.check_merge_conflict
+}
+
+local goSteps = new Mapping<String, Step> {
+  ["golangci-lint-fmt"] = Builtins.golangci_lint_fmt
+  ["golangci-lint"] = (Builtins.golangci_lint) {
+    // Sequence lint fixes after formatting so neither races the other on the same file.
+    depends = List("golangci-lint-fmt")
+  }
+  ["go-mod-tidy"] = Builtins.gomod_tidy
+  ["golangci-lint-config"] = new Step {
+    glob = ".golangci.yml"
+    check = new CommandSpec {
+      command = "golangci-lint config verify"
+      effect = "read"
+    }
+  }
+}
+
+local checks = new Mapping<String, Step> {
+  ...hygiene
+  ...goSteps
+}
+
+hooks {
+  ["pre-commit"] {
+    stash = "git"
+    steps = checks
+  }
+  ["check"] {
+    steps = checks
+  }
+  ["fix"] {
+    fix = true
+    steps = checks
+  }
+}

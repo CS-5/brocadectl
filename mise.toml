@@ -1,17 +1,84 @@
+[settings]
+lockfile = true
+minimum_release_age = "7d"
+# Versions come only from [tools]: under paranoid trust, reading idiomatic
+# version files revokes trust on unrelated edits.
+idiomatic_version_file_enable_tools = []
+
 [tools]
 go = "1.27.5"
+golangci-lint = "2.16.0"
+hk = "2.16.0"
+pkl = "0.31.1"
+
+[env]
+# Detect coding-agent runs so tooling can behave safely by default.
+AGENT = "{% if env.AGENT is defined %}{{ env.AGENT }}{% elif env.CLAUDECODE or env.CLAUDE_CODE_REMOTE == 'true' or env.CODEX_THREAD_ID or env.COPILOT_CLI or env.AI_AGENT or env.GEMINI_CLI or env.CURSOR_AGENT %}1{% else %}0{% endif %}"
 
 [tasks.build]
 description = "Build the standalone binary into ./bin"
 run = "CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o bin/brocadectl ."
 
+[tasks.fmt]
+description = "Format Go files with golangci-lint (gofumpt + goimports)"
+run = "golangci-lint fmt ./..."
+
+[tasks."fmt:check"]
+description = "Verify Go formatting with golangci-lint"
+run = "golangci-lint fmt --diff ./..."
+
+[tasks.lint]
+description = "Run golangci-lint (warnings fail)"
+run = "golangci-lint run ./..."
+
+[tasks."lint:fix"]
+description = "Run golangci-lint with autofix"
+run = "golangci-lint run --fix ./..."
+
 [tasks.test]
 description = "Run unit tests"
 run = "go test ./..."
 
+[tasks.check]
+description = "Run every hk.pkl check step over changed files"
+run = "hk check"
+
+[tasks."check:all"]
+description = "Run every hk.pkl check step over all files"
+run = "hk check --all"
+
+[tasks.fix]
+description = "Apply every automatic fix in hk.pkl to changed files"
+run = "hk fix"
+
+[tasks."fix:all"]
+description = "Apply every automatic fix in hk.pkl to all files"
+run = "hk fix --all"
+
+[tasks.verify]
+description = "Pre-handoff gate: hk check over everything changed since the base branch, then tests"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+base=$(git merge-base HEAD "${BASE_BRANCH:-origin/main}")
+hk check --from-ref "$base"
+hk check
+mise run test
+'''
+
+[tasks."hooks:install"]
+description = "Install git hooks via hk"
+run = "hk install --mise"
+
 [tasks.run]
 description = "Run against the fake switch fixture (no network access)"
 run = "BROCADE_FAKE=true AUTH_DISABLED=true go run ."
+
+[tasks.start]
+description = "Build and run against the real switch, configured by brocadectl.env"
+depends = ["build"]
+env = { _.file = "brocadectl.env" }
+run = "./bin/brocadectl"
 
 [tasks.docker]
 description = "Build the Docker image"
