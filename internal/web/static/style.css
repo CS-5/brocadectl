@@ -15,6 +15,7 @@ a{color:var(--accent)}
 button,input,select,textarea{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:.25rem .5rem}
 button{cursor:pointer}button:hover{border-color:var(--accent)}
 button.warn{border-color:var(--warn)}
+button.dirty{background:var(--warn);color:#000;font-weight:600}
 textarea{width:100%;font-family:ui-monospace,monospace}
 .scroll{overflow-x:auto}
 table{border-collapse:collapse;width:100%}

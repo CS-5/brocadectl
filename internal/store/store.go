@@ -11,6 +11,42 @@ import (
 	"github.com/CS-5/brocadectl/internal/model"
 )
 
+// SyncState classifies the readiness of a cached switch data source.
+type SyncState string
+
+const (
+	SyncPending SyncState = "pending" // initial fetch has not completed yet
+	SyncReady   SyncState = "ready"   // fresh data loaded and last fetch succeeded
+	SyncStale   SyncState = "stale"   // cached data exists, but the latest refresh failed
+	SyncError   SyncState = "error"   // no data loaded and the latest attempt failed
+)
+
+// SourceStatus reports the sync state of one polled source (SNMP snapshot or running-config).
+type SourceStatus struct {
+	State     SyncState
+	Err       error
+	UpdatedAt time.Time
+}
+
+// Status reports the combined sync readiness of both switch data sources.
+type Status struct {
+	Snapshot SourceStatus
+	Config   SourceStatus
+}
+
+func sourceStatus(hasData bool, updatedAt time.Time, err error) SourceStatus {
+	switch {
+	case hasData && err == nil:
+		return SourceStatus{State: SyncReady, UpdatedAt: updatedAt}
+	case hasData && err != nil:
+		return SourceStatus{State: SyncStale, Err: err, UpdatedAt: updatedAt}
+	case !hasData && err != nil:
+		return SourceStatus{State: SyncError, Err: err}
+	default:
+		return SourceStatus{State: SyncPending}
+	}
+}
+
 // ConfigReader fetches and parses the running-config.
 type ConfigReader func(ctx context.Context) (*model.SwitchConfig, error)
 
@@ -29,6 +65,23 @@ type Store struct {
 
 func New(c brocade.Collector, r ConfigReader) *Store {
 	return &Store{collector: c, readCfg: r, refreshCh: make(chan struct{}, 1), pollCh: make(chan struct{}, 1)}
+}
+
+// Status returns the explicit readiness state of both the SNMP snapshot and running-config.
+func (s *Store) Status() Status {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var snapAt, cfgAt time.Time
+	if s.snap != nil {
+		snapAt = s.snap.CollectedAt
+	}
+	if s.cfg != nil {
+		cfgAt = s.cfg.FetchedAt
+	}
+	return Status{
+		Snapshot: sourceStatus(s.snap != nil, snapAt, s.snapErr),
+		Config:   sourceStatus(s.cfg != nil, cfgAt, s.cfgErr),
+	}
 }
 
 // Snapshot returns the latest poll and the error from the most recent attempt, if any.

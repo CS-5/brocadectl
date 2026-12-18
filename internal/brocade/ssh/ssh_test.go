@@ -3,7 +3,6 @@ package ssh
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"io"
@@ -41,7 +40,7 @@ func newFakeSwitch(t *testing.T) *fakeSwitch {
 		t.Fatal(err)
 	}
 	f := &fakeSwitch{ln: ln, hostKey: signer}
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() { _ = ln.Close() })
 	go f.accept()
 	return f
 }
@@ -83,7 +82,7 @@ func (f *fakeSwitch) accept() {
 				}
 				go func() {
 					for r := range creqs {
-						r.Reply(r.Type == "pty-req" || r.Type == "shell", nil)
+						_ = r.Reply(r.Type == "pty-req" || r.Type == "shell", nil)
 						if r.Type == "shell" {
 							go f.serve(ch)
 						}
@@ -95,22 +94,22 @@ func (f *fakeSwitch) accept() {
 }
 
 func (f *fakeSwitch) serve(ch gossh.Channel) {
-	defer ch.Close()
+	defer func() { _ = ch.Close() }()
 	if f.hang {
-		io.WriteString(ch, "ICX6450>")
+		_, _ = io.WriteString(ch, "ICX6450>")
 		select {}
 	}
-	io.WriteString(ch, "\r\nUser Access Verification\r\nICX6450>")
+	_, _ = io.WriteString(ch, "\r\nUser Access Verification\r\nICX6450>")
 	r := bufio.NewReader(ch)
 	mode := ">"
 	prompt := func() {
 		switch mode {
 		case ">":
-			io.WriteString(ch, "ICX6450>")
+			_, _ = io.WriteString(ch, "ICX6450>")
 		case "#":
-			io.WriteString(ch, "ICX6450#")
+			_, _ = io.WriteString(ch, "ICX6450#")
 		default:
-			io.WriteString(ch, "ICX6450(config"+mode+")#")
+			_, _ = io.WriteString(ch, "ICX6450(config"+mode+")#")
 		}
 	}
 	for {
@@ -119,19 +118,19 @@ func (f *fakeSwitch) serve(ch gossh.Channel) {
 			return
 		}
 		cmd := strings.TrimSpace(line)
-		io.WriteString(ch, cmd+"\r\n")
+		_, _ = io.WriteString(ch, cmd+"\r\n")
 		f.mu.Lock()
 		f.cmds = append(f.cmds, cmd)
 		f.mu.Unlock()
 		switch {
 		case cmd == "enable":
-			io.WriteString(ch, "Password:")
+			_, _ = io.WriteString(ch, "Password:")
 			pw, _ := r.ReadString('\r')
-			io.WriteString(ch, "\r\n")
+			_, _ = io.WriteString(ch, "\r\n")
 			if strings.TrimSpace(pw) == "en" {
 				mode = "#"
 			} else {
-				io.WriteString(ch, "Error - Incorrect password.\r\n")
+				_, _ = io.WriteString(ch, "Error - Incorrect password.\r\n")
 			}
 		case cmd == "configure terminal":
 			mode = ""
@@ -142,13 +141,13 @@ func (f *fakeSwitch) serve(ch gossh.Channel) {
 		case cmd == "exit":
 			mode = ""
 		case cmd == "show version":
-			io.WriteString(ch, "  IronWare Version 08.0.30uT313\r\n  Uptime 1 day\r\n--More--, next page: Space, next line: Return key, quit: Control-c")
+			_, _ = io.WriteString(ch, "  IronWare Version 08.0.30uT313\r\n  Uptime 1 day\r\n--More--, next page: Space, next line: Return key, quit: Control-c")
 			sp := make([]byte, 1)
-			io.ReadFull(r, sp)
-			io.WriteString(ch, "\r                                                              \r  Last line\r\n")
+			_, _ = io.ReadFull(r, sp)
+			_, _ = io.WriteString(ch, "\r                                                              \r  Last line\r\n")
 		case cmd == "skip-page-display":
 		default:
-			io.WriteString(ch, "Invalid input -> "+cmd+"\r\nType ? for a list\r\n")
+			_, _ = io.WriteString(ch, "Invalid input -> "+cmd+"\r\nType ? for a list\r\n")
 		}
 		prompt()
 	}
@@ -157,7 +156,7 @@ func (f *fakeSwitch) serve(ch gossh.Channel) {
 func TestExecAndConfigure(t *testing.T) {
 	f := newFakeSwitch(t)
 	c := New(f.cfg())
-	ctx := context.Background()
+	ctx := t.Context()
 
 	out, err := c.Exec(ctx, "show version")
 	if err != nil {
@@ -174,7 +173,7 @@ func TestExecAndConfigure(t *testing.T) {
 		}
 	}
 
-	out, err = c.Configure(ctx, "vlan 10 name Lab by port", "exit")
+	_, err = c.Configure(ctx, "vlan 10 name Lab by port", "exit")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,31 +189,31 @@ func TestBadPasswordsAndPinning(t *testing.T) {
 
 	cfg := f.cfg()
 	cfg.SSHPassword = "wrong"
-	if _, err := New(cfg).Exec(context.Background(), "show version"); err == nil {
+	if _, err := New(cfg).Exec(t.Context(), "show version"); err == nil {
 		t.Error("want auth failure")
 	}
 
 	cfg = f.cfg()
 	cfg.EnablePassword = "nope"
-	if _, err := New(cfg).Exec(context.Background(), "show version"); err == nil || !strings.Contains(err.Error(), "enable failed") {
+	if _, err := New(cfg).Exec(t.Context(), "show version"); err == nil || !strings.Contains(err.Error(), "enable failed") {
 		t.Errorf("want enable failure, got %v", err)
 	}
 
 	cfg = f.cfg()
 	cfg.SSHHostKey = string(gossh.MarshalAuthorizedKey(f.hostKey.PublicKey()))
-	if _, err := New(cfg).Exec(context.Background(), "show version"); err != nil {
+	if _, err := New(cfg).Exec(t.Context(), "show version"); err != nil {
 		t.Errorf("pinned good key: %v", err)
 	}
 
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
 	os, _ := gossh.NewSignerFromKey(other)
 	cfg.SSHHostKey = string(gossh.MarshalAuthorizedKey(os.PublicKey()))
-	if _, err := New(cfg).Exec(context.Background(), "show version"); err == nil {
+	if _, err := New(cfg).Exec(t.Context(), "show version"); err == nil {
 		t.Error("want host key mismatch")
 	}
 
 	cfg.SSHHostKey = "garbage"
-	if _, err := New(cfg).Exec(context.Background(), "x"); err == nil {
+	if _, err := New(cfg).Exec(t.Context(), "x"); err == nil {
 		t.Error("want parse error")
 	}
 }
@@ -225,7 +224,7 @@ func TestTimeout(t *testing.T) {
 	c := New(f.cfg())
 	c.Timeout = 300 * time.Millisecond
 	start := time.Now()
-	_, err := c.Exec(context.Background(), "show version")
+	_, err := c.Exec(t.Context(), "show version")
 	if err == nil || time.Since(start) > 5*time.Second {
 		t.Fatalf("err=%v after %v", err, time.Since(start))
 	}
@@ -234,9 +233,9 @@ func TestTimeout(t *testing.T) {
 func TestConnectRefused(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
+	_ = ln.Close()
 	c := New(config.Brocade{Host: "127.0.0.1", SSHPort: port})
-	if _, err := c.Exec(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), strconv.Itoa(port)) {
+	if _, err := c.Exec(t.Context(), "x"); err == nil || !strings.Contains(err.Error(), strconv.Itoa(port)) {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -294,7 +293,7 @@ func TestErrorLine(t *testing.T) {
 func TestRejectedCommandStopsBatch(t *testing.T) {
 	f := newFakeSwitch(t)
 	c := New(f.cfg())
-	ctx := context.Background()
+	ctx := t.Context()
 
 	out, err := c.Configure(ctx, "vlan 10 name Lab by port", "exit", "nonsense", "vlan 20", "exit")
 	if err == nil || !strings.Contains(err.Error(), `switch rejected "nonsense": Invalid input -> nonsense`) {
@@ -329,7 +328,7 @@ func TestUnpinnedHostKeyLoggedOnce(t *testing.T) {
 	f := newFakeSwitch(t)
 	c := New(f.cfg())
 	for range 2 {
-		if _, err := c.Exec(context.Background(), "show version"); err != nil {
+		if _, err := c.Exec(t.Context(), "show version"); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -4,11 +4,10 @@
 <style>
 #term{height:70vh;padding:.5rem;border:1px solid var(--line);border-radius:4px;background:#14171a}
 @media(prefers-color-scheme:light){#term{background:#fff}}
-#term-status{display:none;margin:.5rem 0}
-#term-status.show{display:block}
+#term-status{display:flex;gap:.5rem;align-items:center;margin:.5rem 0}
 </style>
+<div id="term-status"><span id="term-state" class="muted">Connecting…</span> <button type="button" id="term-reconnect" hidden>Reconnect</button></div>
 <div id="term"></div>
-<div id="term-status"><span class="err">Disconnected.</span> <button type="button" id="term-reconnect">Reconnect</button></div>
 <script src="/static/xterm/xterm.js"></script>
 <script src="/static/xterm/addon-fit.js"></script>
 <script>
@@ -29,33 +28,68 @@
   term.open(document.getElementById('term'));
   fit.fit();
 
-  const status = document.getElementById('term-status');
+  const stateEl = document.getElementById('term-state');
+  const reconnectBtn = document.getElementById('term-reconnect');
   const enc = new TextEncoder();
-  let ws;
+
+  const STATE = {CONNECTING: 'connecting', CONNECTED: 'connected', DISCONNECTED: 'disconnected'};
+  let state = STATE.DISCONNECTED;
+  let ws = null;
+
+  function transition(next, reason) {
+    state = next;
+    if (next === STATE.CONNECTING) {
+      stateEl.className = 'muted';
+      stateEl.textContent = 'Connecting…';
+      reconnectBtn.hidden = true;
+    } else if (next === STATE.CONNECTED) {
+      stateEl.className = 'up';
+      stateEl.textContent = 'Connected';
+      reconnectBtn.hidden = true;
+    } else {
+      stateEl.className = 'err';
+      stateEl.textContent = reason ? `Disconnected (${reason}).` : 'Disconnected.';
+      reconnectBtn.hidden = false;
+    }
+  }
 
   const sendSize = () => {
-    if (ws && ws.readyState === WebSocket.OPEN) {
+    if (state === STATE.CONNECTED && ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({type: 'resize', cols: term.cols, rows: term.rows}));
     }
   };
 
   function connect() {
-    status.classList.remove('show');
-    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/terminal/ws`);
-    ws.binaryType = 'arraybuffer';
-    ws.onopen = () => { sendSize(); term.focus(); };
-    ws.onmessage = e => { if (typeof e.data !== 'string') term.write(new Uint8Array(e.data)); };
-    ws.onclose = () => {
-      term.write('\r\n\x1b[31m[disconnected]\x1b[0m\r\n');
-      status.classList.add('show');
+    if (state === STATE.CONNECTING || state === STATE.CONNECTED) return;
+    transition(STATE.CONNECTING);
+    const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/terminal/ws`);
+    sock.binaryType = 'arraybuffer';
+    ws = sock;
+    sock.onopen = () => {
+      if (ws !== sock) return;
+      transition(STATE.CONNECTED);
+      sendSize();
+      term.focus();
+    };
+    sock.onmessage = e => {
+      if (ws === sock && typeof e.data !== 'string') term.write(new Uint8Array(e.data));
+    };
+    sock.onclose = e => {
+      if (ws !== sock) return;
+      ws = null;
+      const reason = e.reason || '';
+      term.write(`\r\n\x1b[31m[disconnected${reason ? ': ' + reason : ''}]\x1b[0m\r\n`);
+      transition(STATE.DISCONNECTED, reason);
     };
   }
 
-  term.onData(d => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(enc.encode(d)); });
+  term.onData(d => {
+    if (state === STATE.CONNECTED && ws && ws.readyState === WebSocket.OPEN) ws.send(enc.encode(d));
+  });
   term.onResize(sendSize);
   let timer;
   addEventListener('resize', () => { clearTimeout(timer); timer = setTimeout(() => fit.fit(), 150); });
-  document.getElementById('term-reconnect').onclick = () => { term.reset(); connect(); };
+  reconnectBtn.onclick = () => { term.reset(); connect(); };
   connect();
 })();
 </script>

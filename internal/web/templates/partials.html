@@ -1,10 +1,16 @@
+{{define "savebtn"}}<button id="save-btn" class="warn{{if .Dirty}} dirty{{end}}" hx-post="/save" hx-confirm="Write running-config to startup-config?"{{if .Dirty}} title="Running-config has unsaved changes"{{else if .Clean}} title="Startup-config matches running-config"{{end}}>Save config{{if .Dirty}} &bull;{{end}}</button>{{end}}
+
+{{define "savebtnoob"}}<button id="save-btn" hx-swap-oob="outerHTML" class="warn{{if .Dirty}} dirty{{end}}" hx-post="/save" hx-confirm="Write running-config to startup-config?"{{if .Dirty}} title="Running-config has unsaved changes"{{else if .Clean}} title="Startup-config matches running-config"{{end}}>Save config{{if .Dirty}} &bull;{{end}}</button>{{end}}
+
 {{define "result"}}{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
 {{if .Output}}<pre>{{.Output}}</pre>{{end}}
-{{if .Cmds}}<p>Commands to run:</p><pre class="cmds">{{join .Cmds "\n"}}</pre>{{end}}{{end}}
+{{if .Cmds}}<p>{{.CmdsHeading}}</p><pre class="cmds">{{join .Cmds "\n"}}</pre>{{end}}{{end}}
 
-{{define "toast"}}<pre>{{.}}</pre><button type="button" onclick="this.parentElement.innerHTML=''">Dismiss</button>{{end}}
+{{define "toast"}}<pre>{{.Msg}}</pre><button type="button" onclick="this.parentElement.innerHTML=''">Dismiss</button>{{template "savebtnoob" .SaveState}}{{end}}
 
 {{define "status"}}
+{{if .Store.Snapshot.Err}}<p class="err">SNMP poll ({{.Store.Snapshot.State}}): {{.Store.Snapshot.Err}}</p>{{end}}
+{{if .Store.Config.Err}}<p class="err">Running-config ({{.Store.Config.State}}): {{.Store.Config.Err}}</p>{{end}}
 {{if .Snap}}
 <div class="cards">
 <section class="card"><h2>Switch</h2><dl>
@@ -25,14 +31,14 @@
 {{template "informcard" .Inform}}
 </div>
 {{else}}
-<p class="muted">No poll data yet.</p>
+<p class="muted">{{if eq .Store.Snapshot.State "error"}}Waiting for switch (last SNMP poll failed).{{else}}No poll data yet.{{end}}</p>
 <div class="cards">{{template "informcard" .Inform}}</div>
 {{end}}
 {{end}}
 
 {{define "informcard"}}<section class="card"><h2>UniFi inform</h2>
-{{if and . .Enabled}}<dl>
-<dt>Status</dt><dd class="up">Enabled</dd>
+{{if and . .Enabled}}{{$p := .EffectivePhase}}<dl>
+<dt>Status</dt><dd class="{{informclass $p}}">{{$p.Label}}</dd>
 <dt>URL</dt><dd>{{.URL}}</dd>
 <dt>Adopted</dt><dd>{{if .Adopted}}yes{{else}}no{{end}}</dd>
 <dt>cfgversion</dt><dd>{{.CfgVersion}}</dd>
@@ -46,20 +52,20 @@
 {{define "portrows"}}{{range .Rows}}{{template "portrow" .}}{{end}}{{end}}
 
 {{define "portrow"}}<tr id="port-{{.Slug}}">
-<td>{{if not .LAGOwner}}<input type="checkbox" class="sel" name="port" value="{{.Slug}}" form="bulk" aria-label="Select {{.P.ID}}">{{end}}</td>
+<td>{{if not .LAGLocked}}<input type="checkbox" class="sel" name="port" value="{{.Slug}}" form="bulk" aria-label="Select {{.P.ID}}">{{end}}</td>
 <td><b>{{.P.ID}}</b></td>
-<td>{{.P.Description}}{{if .LAG}} <a class="badge" href="/lags">LAG {{.LAG}}{{if .LAGPrimary}} (primary){{else}} → {{.LAGOwnerID}}{{end}}{{if not .LAGDeployed}} (not deployed){{end}}</a>{{end}}</td>
+<td>{{.P.Description}}{{if .LAG}} <a class="badge" href="/lags">LAG {{.LAG}}{{if .LAGPrimary}} (primary){{else if .LAGOwnerID}} → {{.LAGOwnerID}}{{end}}{{if not .LAGDeployed}} (not deployed){{end}}</a>{{end}}</td>
 <td class="{{if .P.AdminUp}}up{{else}}down{{end}}">{{if .P.AdminUp}}up{{else}}down{{end}}</td>
 <td class="{{if .P.OperUp}}up{{else}}down{{end}}">{{if .P.OperUp}}up{{else}}down{{end}}</td>
 <td>{{speed .P.SpeedMbps}}</td>
-<td>{{if .Native}}{{.Native}}{{else}}<span class="muted">none</span>{{end}}</td>
+<td title="Mode: {{.Mode}}">{{if .Native}}{{.Native}}{{else}}<span class="muted">none</span>{{end}}</td>
 <td>{{ints .Tagged}}</td>
 <td>{{.Neighbor}}</td>
 <td><a href="/macs?port={{.Slug}}">{{.MACs}}</a></td>
 <td class="num">{{bytes .P.InOctets}}</td>
 <td class="num">{{bytes .P.OutOctets}}</td>
 <td class="num{{if or .P.InErrors .P.OutErrors}} down{{end}}">{{.P.InErrors}}/{{.P.OutErrors}}</td>
-<td>{{if .LAGOwner}}<a href="#port-{{.LAGOwner}}">Edit via {{.LAGOwnerID}}</a>{{else}}<button hx-get="/ports/{{.Slug}}/edit" hx-target="#port-{{.Slug}}" hx-swap="outerHTML">Edit</button>{{end}}</td>
+<td>{{if .LAGLocked}}<a href="#port-{{.LAGOwner}}">Edit via {{.LAGOwnerID}}</a>{{else}}<button hx-get="/ports/{{.Slug}}/edit" hx-target="#port-{{.Slug}}" hx-swap="outerHTML">Edit</button>{{end}}</td>
 </tr>{{end}}
 
 {{define "portedit"}}<tr id="port-{{.Slug}}" class="edit"><td colspan="14">
@@ -81,7 +87,7 @@
 </td></tr>{{end}}
 
 {{define "portpreview"}}{{template "result" .}}
-{{if .Cmds}}<button type="button" class="warn" hx-post="/ports/{{.Slug}}/apply" hx-target="#preview-{{.Slug}}" hx-swap="innerHTML">Apply to switch</button>{{end}}{{end}}
+{{if .CanApply}}<button type="button" class="warn" hx-post="/ports/{{.Slug}}/apply" hx-target="#preview-{{.Slug}}" hx-swap="innerHTML">Apply to switch</button>{{end}}{{end}}
 
 {{define "vlanrows"}}{{range .}}<tr>
 <td>{{.ID}}</td>
@@ -96,7 +102,7 @@
 </tr>{{end}}{{end}}
 
 {{define "vlanpreview"}}{{template "result" .}}
-{{if .Cmds}}<form hx-post="/vlans/apply" hx-target="#vlan-preview">
+{{if .CanApply}}<form hx-post="/vlans/apply" hx-target="#vlan-preview">
 <input type="hidden" name="action" value="{{.Action}}"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="name" value="{{.Name}}">
 <button class="warn">Apply to switch</button></form>{{end}}{{end}}
 
@@ -111,13 +117,13 @@
 {{range .History}}<details><summary>{{ts .When}} · {{if .Config}}<span class="down">config</span>{{else}}exec{{end}} · {{len .Cmds}} cmd{{if .Err}} · <span class="down">error</span>{{end}}</summary>
 <pre>{{join .Cmds "\n"}}</pre>{{if .Err}}<p class="err">{{.Err}}</p>{{end}}</details>
 {{else}}<p class="muted">Nothing run yet.</p>{{end}}
-</div>{{end}}
+</div>{{if .OOB}}{{template "savebtnoob" .SaveState}}{{end}}{{end}}
 
 
 {{define "bulkpreview"}}{{if .Cmds}}<p><b>{{bulklabel .Kind}}</b>{{if .VLANs}} · VLANs {{ints .VLANs}}{{end}}{{if or (eq .Kind "set-native") (eq .Kind "replace")}} · native {{if .Native}}{{.Native}}{{else}}none{{end}}{{end}}</p>
 <p>{{len .Targets}} port(s): {{ports .Targets}}</p>{{end}}
 {{template "result" .}}
-{{if .Cmds}}<form hx-post="/bulk/apply" hx-target="#bulk-preview">
+{{if .CanApply}}<form hx-post="/bulk/apply" hx-target="#bulk-preview">
 <input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="native" value="{{.Native}}">
 {{range .Targets}}<input type="hidden" name="port" value="{{portslug .}}">{{end}}
 {{range .VLANs}}<input type="hidden" name="vlan" value="{{.}}">{{end}}
@@ -166,7 +172,7 @@
 
 {{define "lagpreview"}}{{if .Cmds}}<p>{{.Action}} LAG {{if .Want.Name}}{{.Want.Name}}{{else}}{{.Want.ID}}{{end}}{{if .Want.Ports}} · {{lagtype .Want.Dynamic}} · members {{ports .Want.Ports}}{{end}}</p>{{end}}
 {{template "result" .}}
-{{if .Cmds}}<form hx-post="/lags/apply" hx-target="#lag-preview">
+{{if .CanApply}}<form hx-post="/lags/apply" hx-target="#lag-preview">
 <input type="hidden" name="action" value="{{.Action}}"><input type="hidden" name="id" value="{{.Want.ID}}"><input type="hidden" name="name" value="{{.Want.Name}}">
 <input type="hidden" name="type" value="{{lagtype .Want.Dynamic}}"><input type="hidden" name="primary" value="{{if .Want.Primary.Unit}}{{portslug .Want.Primary}}{{end}}">
 {{range .Want.Ports}}<input type="hidden" name="port" value="{{portslug .}}">{{end}}

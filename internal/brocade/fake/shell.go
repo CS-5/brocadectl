@@ -22,19 +22,37 @@ func (c *CLI) OpenShell(ctx context.Context, _, _ int) (brocade.Shell, error) {
 	return s, nil
 }
 
+// ansiState tracks ANSI escape sequence parsing for incoming keystrokes.
+type ansiState uint8
+
+const (
+	ansiNormal ansiState = iota // regular terminal byte stream
+	ansiEsc                     // saw ESC (0x1b)
+	ansiCSI                     // inside CSI / SS3 sequence until final byte (0x40..0x7e)
+)
+
+// shellMode represents the interactive CLI mode of the simulated switch shell.
+type shellMode uint8
+
+const (
+	shellExec      shellMode = iota // privileged exec prompt ("#")
+	shellConfig                     // global config prompt ("(config)#")
+	shellSubConfig                  // nested config stanza ("(config-vlan-10)#", etc.)
+	shellClosed                     // session terminated
+)
+
 type fakeShell struct {
 	cli  *CLI
 	out  chan []byte
 	done chan struct{}
 
-	mu       sync.Mutex
-	rest     []byte
-	closed   bool
-	line     []byte
-	esc      int // 0 none, 1 after ESC, 2 inside CSI
-	sawCR    bool
-	inConfig bool
-	stack    []string // config context lines, outermost first
+	mu    sync.Mutex
+	rest  []byte
+	mode  shellMode
+	line  []byte
+	esc   ansiState
+	sawCR bool
+	stack []string // config context lines, outermost first (non-empty iff mode == shellSubConfig)
 }
 
 func (s *fakeShell) Read(p []byte) (int, error) {
@@ -72,12 +90,12 @@ func (s *fakeShell) Read(p []byte) (int, error) {
 func (s *fakeShell) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.mode == shellClosed {
 		return 0, io.ErrClosedPipe
 	}
 	for _, b := range p {
 		s.input(b)
-		if s.closed {
+		if s.mode == shellClosed {
 			break
 		}
 	}
@@ -94,8 +112,8 @@ func (s *fakeShell) Close() error {
 }
 
 func (s *fakeShell) shutdown() {
-	if !s.closed {
-		s.closed = true
+	if s.mode != shellClosed {
+		s.mode, s.stack = shellClosed, nil
 		close(s.done)
 	}
 }
@@ -109,13 +127,16 @@ func (s *fakeShell) emit(text string) {
 }
 
 func (s *fakeShell) prompt() string {
-	switch {
-	case !s.inConfig:
+	switch s.mode {
+	case shellExec:
 		return hostname + "#"
-	case len(s.stack) == 0:
+	case shellConfig:
 		return hostname + "(config)#"
+	case shellSubConfig:
+		return hostname + "(config-" + contextTag(s.stack[len(s.stack)-1]) + ")#"
+	default:
+		return ""
 	}
-	return hostname + "(config-" + contextTag(s.stack[len(s.stack)-1]) + ")#"
 }
 
 func contextTag(ctxLine string) string {
@@ -130,30 +151,32 @@ func contextTag(ctxLine string) string {
 }
 
 func (s *fakeShell) input(b byte) {
-	if s.esc == 1 {
-		s.esc = 0
+	switch s.esc {
+	case ansiEsc:
 		if b == '[' || b == 'O' {
-			s.esc = 2
+			s.esc = ansiCSI
+		} else {
+			s.esc = ansiNormal
 		}
 		return
-	}
-	if s.esc == 2 {
+	case ansiCSI:
 		if b >= 0x40 && b <= 0x7e {
-			s.esc = 0
+			s.esc = ansiNormal
 		}
 		return
+	case ansiNormal:
 	}
 	cr := s.sawCR
 	s.sawCR = b == '\r'
 	switch {
 	case b == 0x1b:
-		s.esc = 1
+		s.esc = ansiEsc
 	case b == '\r' || (b == '\n' && !cr):
 		s.emit("\r\n")
 		line := strings.TrimSpace(string(s.line))
 		s.line = nil
 		s.runLine(line)
-		if !s.closed {
+		if s.mode != shellClosed {
 			s.emit(s.prompt())
 		}
 	case b == 0x7f || b == 0x08:
@@ -174,13 +197,14 @@ func (s *fakeShell) input(b byte) {
 
 func (s *fakeShell) help() string {
 	var cmds []string
-	switch {
-	case !s.inConfig:
+	switch s.mode {
+	case shellExec:
 		cmds = []string{"configure terminal", "exit", "show running-config", "show version", "write memory"}
-	case len(s.stack) == 0:
+	case shellConfig:
 		cmds = []string{"end", "exit", "interface ethernet", "lag", "vlan"}
-	default:
+	case shellSubConfig:
 		cmds = []string{"end", "exit"}
+	case shellClosed:
 	}
 	return "  " + strings.Join(cmds, "\r\n  ") + "\r\n"
 }
@@ -192,19 +216,25 @@ func (s *fakeShell) runLine(line string) {
 		return
 	}
 	f := strings.Fields(line)
-	switch {
-	case !s.inConfig:
+	switch s.mode {
+	case shellExec:
 		s.runExec(line, f)
-	case line == "end":
-		s.inConfig, s.stack = false, nil
-	case line == "exit":
-		if len(s.stack) > 0 {
-			s.stack = s.stack[:len(s.stack)-1]
-		} else {
-			s.inConfig = false
+	case shellConfig, shellSubConfig:
+		switch line {
+		case "end":
+			s.mode, s.stack = shellExec, nil
+		case "exit":
+			if s.mode == shellSubConfig && len(s.stack) > 1 {
+				s.stack = s.stack[:len(s.stack)-1]
+			} else if s.mode == shellSubConfig {
+				s.mode, s.stack = shellConfig, nil
+			} else {
+				s.mode = shellExec
+			}
+		default:
+			s.runConfig(line, f)
 		}
-	default:
-		s.runConfig(line, f)
+	case shellClosed:
 	}
 }
 
@@ -214,7 +244,7 @@ func (s *fakeShell) runExec(line string, f []string) {
 		s.emit("Connection closed.\r\n")
 		s.shutdown()
 	case f[0] == "configure" || f[0] == "conf":
-		s.inConfig = true
+		s.mode = shellConfig
 	case line == "enable" || line == "skip-page-display" || strings.HasPrefix(line, "terminal length"):
 	default:
 		out, _ := s.cli.Exec(context.Background(), line)
@@ -228,7 +258,7 @@ func (s *fakeShell) runConfig(line string, f []string) {
 		s.emit(out + "\n")
 		return
 	}
-	if len(s.stack) == 0 && contextOpeners[f[0]] {
-		s.stack = append(s.stack, line)
+	if s.mode == shellConfig && contextOpeners[f[0]] {
+		s.mode, s.stack = shellSubConfig, []string{line}
 	}
 }

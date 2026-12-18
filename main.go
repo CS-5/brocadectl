@@ -66,7 +66,7 @@ func run() error {
 
 	var informStatus func() inform.Status
 	if cfg.Inform.Enabled {
-		rep, err := newReporter(cfg, st)
+		rep, err := newReporter(ctx, cfg, st)
 		if err != nil {
 			return err
 		}
@@ -93,7 +93,9 @@ func run() error {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		srv.Shutdown(shutdown)
+		if err := srv.Shutdown(shutdown); err != nil {
+			slog.Warn("http server shutdown", "err", err)
+		}
 	}()
 	slog.Info("listening", "addr", cfg.ListenAddr, "auth", !cfg.AuthDisabled)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -102,7 +104,7 @@ func run() error {
 	return nil
 }
 
-func newReporter(cfg *config.Config, st *store.Store) (*inform.Reporter, error) {
+func newReporter(ctx context.Context, cfg *config.Config, st *store.Store) (*inform.Reporter, error) {
 	opts := inform.Options{
 		URL:      cfg.Inform.URL,
 		StateDir: cfg.Inform.StateDir,
@@ -120,7 +122,7 @@ func newReporter(cfg *config.Config, st *store.Store) (*inform.Reporter, error) 
 		slog.Warn("INFORM_UPLINK_PORT not set: the controller will not know which port faces the gateway")
 	}
 	if opts.IP == "" {
-		opts.IP = resolveIP(cfg.Brocade.Host)
+		opts.IP = resolveIP(ctx, cfg.Brocade.Host)
 	}
 	if opts.IP == "" {
 		return nil, errors.New("set INFORM_IP: could not determine the switch management IP from BROCADE_HOST")
@@ -131,20 +133,22 @@ func newReporter(cfg *config.Config, st *store.Store) (*inform.Reporter, error) 
 	}), nil
 }
 
-func resolveIP(host string) string {
+func resolveIP(ctx context.Context, host string) string {
 	if host == "" {
 		return ""
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		return ip.String()
 	}
-	addrs, err := net.LookupIP(host)
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
 	if err != nil {
 		return ""
 	}
 	for _, a := range addrs {
-		if a.To4() != nil {
-			return a.String()
+		if a.IP.To4() != nil {
+			return a.IP.String()
 		}
 	}
 	return ""
@@ -158,9 +162,18 @@ func healthcheck() int {
 	if strings.HasPrefix(addr, ":") {
 		addr = "127.0.0.1" + addr
 	}
-	c := http.Client{Timeout: 3 * time.Second}
-	res, err := c.Get("http://" + addr + "/healthz")
-	if err != nil || res.StatusCode != http.StatusOK {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/healthz", nil)
+	if err != nil {
+		return 1
+	}
+	res, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return 1
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
 		return 1
 	}
 	return 0

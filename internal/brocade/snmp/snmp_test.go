@@ -38,11 +38,11 @@ func TestParseSystem(t *testing.T) {
 			pdu(oidLocChassID, id), pdu(oidLocChassSub, sub),
 		})
 	}
-	s := mk(4, []byte{0xCC, 0x4E, 0x24, 0xA2, 0xCC, 0x40})
-	if s.Name != "ICX6450" || s.Version != "08.0.30u" || s.Location != "rack" || s.Uptime.Hours() != 1 || s.ChassisMAC != "cc:4e:24:a2:cc:40" {
+	s := mk(4, []byte{0x02, 0xAB, 0xCD, 0xEF, 0x12, 0x34})
+	if s.Name != "ICX6450" || s.Version != "08.0.30u" || s.Location != "rack" || s.Uptime.Hours() != 1 || s.ChassisMAC != "02:ab:cd:ef:12:34" {
 		t.Errorf("%+v", s)
 	}
-	if s := mk(7, []byte("CC-4E-24-A2-CC-40")); s.ChassisMAC != "cc:4e:24:a2:cc:40" {
+	if s := mk(7, []byte("02-AB-CD-EF-12-34")); s.ChassisMAC != "02:ab:cd:ef:12:34" {
 		t.Errorf("text mac: %q", s.ChassisMAC)
 	}
 	if s := mk(7, []byte("switch-1")); s.ChassisMAC != "" {
@@ -114,15 +114,15 @@ func TestParseLLDP(t *testing.T) {
 	loc.add(lldpLocPortDesc, "1", []byte("GigabitEthernet1/1/1"))
 	loc.add(lldpLocPortDesc, "9", []byte("GigabitEthernet1/1/2"))
 	locPorts := ParseLLDPLocalPorts(loc.pdus)
-	if locPorts[1] != (pid(1, 1, 1)) || locPorts[9] != (pid(1, 1, 2)) {
+	if locPorts[1] != pid(1, 1, 1) || locPorts[9] != pid(1, 1, 2) {
 		t.Fatalf("%v", locPorts)
 	}
 
 	rem := &tbl{base: oidLLDPRem}
 	rem.add(remChassisSub, "0.1.1", 4)
-	rem.add(remChassisID, "0.1.1", []byte{0x74, 0xAC, 0xB9, 0, 0, 1})
+	rem.add(remChassisID, "0.1.1", []byte{0x02, 0x00, 0x00, 0x01, 0x00, 0x01})
 	rem.add(remPortSub, "0.1.1", 3)
-	rem.add(remPortID, "0.1.1", []byte{0x74, 0xAC, 0xB9, 0, 0, 0x10})
+	rem.add(remPortID, "0.1.1", []byte{0x02, 0x00, 0x00, 0x01, 0x00, 0x10})
 	rem.add(remPortDesc, "0.1.1", []byte("Port 5"))
 	rem.add(remSysName, "0.1.1", []byte("UCG"))
 	// local port 65 is not in lldpLocPortTable, so it falls back to ifIndex.
@@ -146,10 +146,10 @@ func TestParseLLDP(t *testing.T) {
 		t.Fatalf("%+v", n)
 	}
 	a, b := n[0], n[1]
-	if a.LocalPort != (pid(1, 1, 1)) || a.ChassisID != "74:ac:b9:00:00:01" || a.PortID != "74:ac:b9:00:00:10" || a.SysName != "UCG" || a.PortDescr != "Port 5" || a.MgmtIP != "192.168.1.1" {
+	if a.LocalPort != pid(1, 1, 1) || a.ChassisID != "02:00:00:01:00:01" || a.PortID != "02:00:00:01:00:10" || a.SysName != "UCG" || a.PortDescr != "Port 5" || a.MgmtIP != "192.168.1.1" {
 		t.Errorf("%+v", a)
 	}
-	if b.LocalPort != (pid(1, 2, 1)) || b.ChassisID != "SW-Lab" || b.PortID != "eth0" || b.MgmtIP != "10.0.0.2" {
+	if b.LocalPort != pid(1, 2, 1) || b.ChassisID != "SW-Lab" || b.PortID != "eth0" || b.MgmtIP != "10.0.0.2" {
 		t.Errorf("%+v", b)
 	}
 }
@@ -182,7 +182,7 @@ func TestParseMACs(t *testing.T) {
 
 	d := []gosnmp.SnmpPDU{pdu(oidDot1dFdb+".170.187.204.221.238.255", 1)}
 	got = ParseMACs(nil, d, bp, ifIdx)
-	if len(got) != 1 || got[0].VLAN != 0 || got[0].Port != (pid(1, 1, 1)) {
+	if len(got) != 1 || got[0].VLAN != 0 || got[0].Port != pid(1, 1, 1) {
 		t.Errorf("fallback: %+v", got)
 	}
 	got = ParseMACs(nil, d, nil, ifIdx)
@@ -206,7 +206,7 @@ func TestCollect(t *testing.T) {
 	ift, ifx := ifPDUs()
 	rem := &tbl{base: oidLLDPRem}
 	rem.add(remChassisSub, "0.1.1", 4)
-	rem.add(remChassisID, "0.1.1", []byte{0x74, 0xAC, 0xB9, 0, 0, 1})
+	rem.add(remChassisID, "0.1.1", []byte{0x02, 0x00, 0x00, 0x01, 0x00, 0x01})
 	c := New(configStub())
 	c.connect = func(context.Context) (session, func(), error) {
 		return canned{
@@ -217,7 +217,7 @@ func TestCollect(t *testing.T) {
 			},
 		}, func() {}, nil
 	}
-	snap, err := c.Collect(context.Background())
+	snap, err := c.Collect(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestCollect(t *testing.T) {
 func TestV3Config(t *testing.T) {
 	cfg := configStub()
 	cfg.SNMPv3User, cfg.SNMPv3Auth, cfg.SNMPv3Priv = "u", "MD5", "DES"
-	g, err := New(cfg).newGoSNMP(context.Background())
+	g, err := New(cfg).newGoSNMP(t.Context())
 	if err != nil || g.Version != gosnmp.Version3 || g.MsgFlags != gosnmp.AuthPriv {
 		t.Fatalf("%v %+v", err, g)
 	}
@@ -238,10 +238,10 @@ func TestV3Config(t *testing.T) {
 		t.Errorf("%+v", usm)
 	}
 	cfg.SNMPv3Priv = "ROT13"
-	if _, err := New(cfg).newGoSNMP(context.Background()); err == nil || !strings.Contains(err.Error(), "ROT13") {
+	if _, err := New(cfg).newGoSNMP(t.Context()); err == nil || !strings.Contains(err.Error(), "ROT13") {
 		t.Errorf("%v", err)
 	}
-	g, _ = New(configStub()).newGoSNMP(context.Background())
+	g, _ = New(configStub()).newGoSNMP(t.Context())
 	if g.Version != gosnmp.Version2c || g.Community != "public" {
 		t.Errorf("%+v", g)
 	}
@@ -276,15 +276,13 @@ func TestCollectKeepsSessionAndFallsBackToBridgeFdb(t *testing.T) {
 	c.connect = func(context.Context) (session, func(), error) {
 		dials++
 		return recording{
-			canned: canned{
-				scalars: []gosnmp.SnmpPDU{pdu(oidSysDescr, []byte("IronWare Version 08.0.30uT313"))},
-				walks:   map[string][]gosnmp.SnmpPDU{oidIfTable: ift, oidIfXTable: ifx},
-			},
-			walked: &walked, fail: &fail,
+			scalars: []gosnmp.SnmpPDU{pdu(oidSysDescr, []byte("IronWare Version 08.0.30uT313"))},
+			walks:   map[string][]gosnmp.SnmpPDU{oidIfTable: ift, oidIfXTable: ifx},
+			walked:  &walked, fail: &fail,
 		}, func() { closes++ }, nil
 	}
 	for range 2 {
-		if _, err := c.Collect(context.Background()); err != nil {
+		if _, err := c.Collect(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -296,14 +294,14 @@ func TestCollectKeepsSessionAndFallsBackToBridgeFdb(t *testing.T) {
 	}
 
 	fail = true
-	if _, err := c.Collect(context.Background()); err == nil {
+	if _, err := c.Collect(t.Context()); err == nil {
 		t.Fatal("expected error")
 	}
 	fail = false
 	if closes != 1 {
 		t.Errorf("failed poll closed %d sessions", closes)
 	}
-	if _, err := c.Collect(context.Background()); err != nil || dials != 2 {
+	if _, err := c.Collect(t.Context()); err != nil || dials != 2 {
 		t.Errorf("reconnect: err=%v dials=%d", err, dials)
 	}
 }
@@ -315,13 +313,13 @@ func TestCollectSkipsBridgeFdbWhenQBridgeHasEntries(t *testing.T) {
 	c := New(configStub())
 	c.connect = func(context.Context) (session, func(), error) {
 		return recording{
-			canned: canned{walks: map[string][]gosnmp.SnmpPDU{
+			walks: map[string][]gosnmp.SnmpPDU{
 				oidIfTable: ift, oidIfXTable: ifx, oidQFdbPort: {pdu(oidQFdbPort+".1.0.0.0.0.0.9", 1)},
-			}},
+			},
 			walked: &walked, fail: &fail,
 		}, func() {}, nil
 	}
-	if _, err := c.Collect(context.Background()); err != nil {
+	if _, err := c.Collect(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if countOf(walked, oidDot1dFdb) != 0 {

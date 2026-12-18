@@ -116,13 +116,13 @@ func do(h http.Handler, method, path string, form url.Values, hdr map[string]str
 
 func TestAuth(t *testing.T) {
 	h, _ := newTestServer(t, nil)
-	r := httptest.NewRequest("GET", "/", nil)
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if w.Code != 401 || !strings.Contains(w.Header().Get("WWW-Authenticate"), "brocadectl") {
 		t.Fatalf("no creds: %d %v", w.Code, w.Header())
 	}
-	r = httptest.NewRequest("GET", "/", nil)
+	r = httptest.NewRequest(http.MethodGet, "/", nil)
 	r.SetBasicAuth("admin", "wrong")
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -137,7 +137,7 @@ func TestAuth(t *testing.T) {
 func TestAuthDisabled(t *testing.T) {
 	h, _ := newTestServer(t, func(d *Deps) { d.AuthDisabled = true })
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest("GET", "/ports", nil))
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ports", nil))
 	if w.Code != 200 {
 		t.Fatal(w.Code)
 	}
@@ -146,7 +146,7 @@ func TestAuthDisabled(t *testing.T) {
 func TestHealthzUnauthenticated(t *testing.T) {
 	h, _ := newTestServer(t, nil)
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest("GET", "/healthz", nil))
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if w.Code != 200 || w.Body.String() != "ok" {
 		t.Fatalf("%d %q", w.Code, w.Body)
 	}
@@ -310,7 +310,7 @@ func TestCLIExecVsConfigure(t *testing.T) {
 
 func TestCLIHistoryCap(t *testing.T) {
 	h, _ := newTestServer(t, nil)
-	for i := 0; i < 25; i++ {
+	for range 25 {
 		do(h, "POST", "/cli", url.Values{"commands": {"show clock"}}, nil)
 	}
 	if n := strings.Count(do(h, "GET", "/cli", nil, nil).Body.String(), "<details>"); n != 20 {
@@ -633,11 +633,9 @@ func TestExecAndConfigureShareWriteLock(t *testing.T) {
 		{"commands": {"vlan 5"}, "config": {"on"}},
 		{"commands": {"show vlan"}},
 	} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			do(h, "POST", "/cli", f, nil)
-		}()
+		})
 	}
 	wg.Wait()
 	if cli.overlap.Load() != 0 {
@@ -698,5 +696,58 @@ func TestApplyVerifiesAgainstRunningConfig(t *testing.T) {
 	w = do(h, "POST", "/ports/1-1-5/apply", form, nil)
 	if w.Header().Get("HX-Trigger") != "" || !strings.Contains(w.Body.String(), "still pending") || !strings.Contains(w.Body.String(), "untagged ethernet 1/1/5") {
 		t.Fatalf("silently dropped command must be reported: %v %s", w.Header(), w.Body)
+	}
+	if !strings.Contains(w.Body.String(), "Remaining commands:") {
+		t.Errorf("partial apply should show remaining commands heading:\n%s", w.Body.String())
+	}
+}
+
+func TestConfigSaveStateLifecycle(t *testing.T) {
+	h := fakeServer(t, func(c *fake.CLI) brocade.CLI { return c })
+
+	// Startup: unknown (not dirty).
+	if b := do(h, "GET", "/", nil, nil).Body.String(); strings.Contains(b, "dirty") {
+		t.Fatalf("startup save button should not be dirty:\n%s", b)
+	}
+
+	// Applying a config change marks running-config dirty and updates save button OOB.
+	form := url.Values{"enabled": {"on"}, "description": {"Office desk"}, "native": {"50"}}
+	w := do(h, "POST", "/ports/1-1-5/apply", form, nil)
+	if !strings.Contains(w.Body.String(), `id="save-btn" hx-swap-oob="outerHTML" class="warn dirty"`) {
+		t.Fatalf("apply should mark save button dirty OOB:\n%s", w.Body.String())
+	}
+	if b := do(h, "GET", "/", nil, nil).Body.String(); !strings.Contains(b, `class="warn dirty"`) {
+		t.Fatalf("subsequent page loads should reflect dirty save state:\n%s", b)
+	}
+
+	// Saving config clears dirty state back to clean.
+	w = do(h, "POST", "/save", nil, nil)
+	if strings.Contains(w.Body.String(), "dirty") || !strings.Contains(w.Body.String(), "Startup-config matches running-config") {
+		t.Fatalf("save should mark save button clean:\n%s", w.Body.String())
+	}
+
+	// Config-mode CLI run marks dirty again.
+	w = do(h, "POST", "/cli", url.Values{"commands": {"vlan 55"}, "config": {"on"}}, nil)
+	if !strings.Contains(w.Body.String(), `class="warn dirty"`) {
+		t.Fatalf("config-mode CLI should mark save button dirty:\n%s", w.Body.String())
+	}
+}
+
+func TestUndeployedLAGSecondaryPortEditable(t *testing.T) {
+	snap, cfg := fixture()
+	p6 := model.PortID{Unit: 1, Module: 1, Port: 6}
+	p1 := model.PortID{Unit: 1, Module: 1, Port: 1}
+	cfg.LAGs = append(cfg.LAGs, model.LAG{Name: "Staging", ID: 2, Ports: []model.PortID{p1, p6}, Primary: p1, Deployed: false})
+	st := store.New(stubCollector{snap}, func(context.Context) (*model.SwitchConfig, error) { return cfg, nil })
+	st.PollNow(t.Context())
+	st.RefreshConfig(t.Context())
+	h := New(Deps{Store: st, CLI: &stubCLI{}, DefaultVLAN: 1, AuthDisabled: true})
+
+	b := do(h, "GET", "/ports", nil, nil).Body.String()
+	if !strings.Contains(b, `hx-get="/ports/1-1-6/edit"`) {
+		t.Fatalf("undeployed LAG secondary port must remain editable:\n%s", b)
+	}
+	if w := do(h, "GET", "/ports/1-1-6/edit", nil, nil); w.Code != http.StatusOK {
+		t.Fatalf("undeployed LAG secondary edit returned %d, want 200", w.Code)
 	}
 }

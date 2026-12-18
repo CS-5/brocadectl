@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -72,4 +73,50 @@ func waitFor(t *testing.T, cond func() bool) {
 		}
 	}
 	t.Fatal("condition not met")
+}
+
+type flakyCollector struct {
+	err error
+}
+
+func (f *flakyCollector) Collect(context.Context) (*model.Snapshot, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &model.Snapshot{CollectedAt: time.Now()}, nil
+}
+
+func TestStoreSyncStateTransitions(t *testing.T) {
+	col := &flakyCollector{err: errors.New("snmp timeout")}
+	var cfgErr error
+	st := New(col, func(context.Context) (*model.SwitchConfig, error) {
+		if cfgErr != nil {
+			return nil, cfgErr
+		}
+		return &model.SwitchConfig{FetchedAt: time.Now()}, nil
+	})
+
+	if got := st.Status(); got.Snapshot.State != SyncPending || got.Config.State != SyncPending {
+		t.Fatalf("initial status = %+v, want pending", got)
+	}
+
+	st.PollNow(t.Context())
+	if got := st.Status().Snapshot; got.State != SyncError || got.Err == nil {
+		t.Fatalf("after failed initial poll = %+v, want error", got)
+	}
+
+	col.err = nil
+	st.PollNow(t.Context())
+	st.RefreshConfig(t.Context())
+	if got := st.Status(); got.Snapshot.State != SyncReady || got.Config.State != SyncReady {
+		t.Fatalf("after successful sync = %+v, want ready", got)
+	}
+
+	col.err = errors.New("link down")
+	cfgErr = errors.New("ssh refused")
+	st.PollNow(t.Context())
+	st.RefreshConfig(t.Context())
+	if got := st.Status(); got.Snapshot.State != SyncStale || got.Config.State != SyncStale {
+		t.Fatalf("after failed refresh with cached data = %+v, want stale", got)
+	}
 }

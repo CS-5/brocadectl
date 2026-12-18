@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -12,8 +13,8 @@ import (
 // member and errors on direct changes to a secondary member. The error does not name
 // the port; callers that handle several ports prefix it.
 func CheckPortTarget(cfg *model.SwitchConfig, p model.PortID) error {
-	if l := cfg.LAGOf(p); l != nil && l.Deployed && l.Primary != p {
-		return fmt.Errorf("port is a member of LAG %s; configure its primary port %s", l.Name, l.Primary)
+	if m := cfg.PortLAG(p); m.ManagedByPrimary() {
+		return fmt.Errorf("port is a member of LAG %s; configure its primary port %s", m.LAG.Name, m.LAG.Primary)
 	}
 	return nil
 }
@@ -25,7 +26,7 @@ func Bulk(cfg *model.SwitchConfig, op model.BulkOp, opts Options) ([]string, err
 	model.SortPortIDs(targets)
 	targets = slices.Compact(targets)
 	if len(targets) == 0 {
-		return nil, fmt.Errorf("no ports selected")
+		return nil, errors.New("no ports selected")
 	}
 	vlans := slices.Clone(op.VLANs)
 	slices.Sort(vlans)
@@ -33,7 +34,7 @@ func Bulk(cfg *model.SwitchConfig, op model.BulkOp, opts Options) ([]string, err
 	switch op.Kind {
 	case model.BulkAddTagged, model.BulkRemove:
 		if len(vlans) == 0 {
-			return nil, fmt.Errorf("no VLANs given")
+			return nil, errors.New("no VLANs given")
 		}
 	case model.BulkSetNative, model.BulkReplace:
 	default:

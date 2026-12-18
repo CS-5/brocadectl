@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -40,7 +41,7 @@ func newPTYSwitch(t *testing.T) *ptySwitch {
 		t.Fatal(err)
 	}
 	s := &ptySwitch{ln: ln, changed: make(chan struct{}, 16)}
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() { _ = ln.Close() })
 	sc := &gossh.ServerConfig{PasswordCallback: func(gossh.ConnMetadata, []byte) (*gossh.Permissions, error) { return nil, nil }}
 	sc.AddHostKey(signer)
 	go func() {
@@ -83,23 +84,23 @@ func (s *ptySwitch) handle(conn net.Conn, sc *gossh.ServerConfig) {
 						W, H       uint32
 						Modes      string
 					}
-					gossh.Unmarshal(r.Payload, &p)
+					_ = gossh.Unmarshal(r.Payload, &p)
 					s.mu.Lock()
 					s.term, s.cols, s.rows = p.Term, p.Cols, p.Rows
 					s.mu.Unlock()
-					r.Reply(true, nil)
+					_ = r.Reply(true, nil)
 				case "window-change":
 					var p struct{ Cols, Rows, W, H uint32 }
-					gossh.Unmarshal(r.Payload, &p)
+					_ = gossh.Unmarshal(r.Payload, &p)
 					s.mu.Lock()
 					s.resizes = append(s.resizes, [2]uint32{p.Cols, p.Rows})
 					s.mu.Unlock()
 					s.notify()
 				case "shell":
-					r.Reply(true, nil)
+					_ = r.Reply(true, nil)
 					go s.serve(ch)
 				default:
-					r.Reply(false, nil)
+					_ = r.Reply(false, nil)
 				}
 			}
 		}()
@@ -107,8 +108,8 @@ func (s *ptySwitch) handle(conn net.Conn, sc *gossh.ServerConfig) {
 }
 
 func (s *ptySwitch) serve(ch gossh.Channel) {
-	defer ch.Close()
-	io.WriteString(ch, "\r\nICX6450>")
+	defer func() { _ = ch.Close() }()
+	_, _ = io.WriteString(ch, "\r\nICX6450>")
 	r := bufio.NewReader(ch)
 	for {
 		line, err := r.ReadString('\r')
@@ -122,15 +123,15 @@ func (s *ptySwitch) serve(ch gossh.Channel) {
 		s.notify()
 		switch line {
 		case "enable":
-			io.WriteString(ch, "enable\r\nPassword:")
+			_, _ = io.WriteString(ch, "enable\r\nPassword:")
 			pw, _ := r.ReadString('\r')
 			s.mu.Lock()
 			s.lines = append(s.lines, "pw="+strings.TrimSpace(pw))
 			s.mu.Unlock()
 			s.notify()
-			io.WriteString(ch, "\r\nICX6450#")
+			_, _ = io.WriteString(ch, "\r\nICX6450#")
 		default:
-			io.WriteString(ch, line+"\r\nICX6450#")
+			_, _ = io.WriteString(ch, line+"\r\nICX6450#")
 		}
 	}
 }
@@ -222,7 +223,7 @@ func TestOpenShell(t *testing.T) {
 func TestOpenShellCap(t *testing.T) {
 	sw := newPTYSwitch(t)
 	c := sw.client()
-	var open []interface{ Close() error }
+	open := make([]io.Closer, 0, MaxShells)
 	for range MaxShells {
 		sh, err := c.OpenShell(t.Context(), 80, 24)
 		if err != nil {
@@ -230,24 +231,52 @@ func TestOpenShellCap(t *testing.T) {
 		}
 		open = append(open, sh)
 	}
-	if _, err := c.OpenShell(t.Context(), 80, 24); err != ErrTooManyShells {
+	if _, err := c.OpenShell(t.Context(), 80, 24); !errors.Is(err, ErrTooManyShells) {
 		t.Fatalf("err = %v, want ErrTooManyShells", err)
 	}
-	open[0].Close()
-	open[0].Close()
+	_ = open[0].Close()
+	_ = open[0].Close()
 	sh, err := c.OpenShell(t.Context(), 80, 24)
 	if err != nil {
 		t.Fatalf("slot not released: %v", err)
 	}
-	sh.Close()
-	open[1].Close()
+	_ = sh.Close()
+	_ = open[1].Close()
 }
 
 func TestOpenShellDialFailureReleasesSlot(t *testing.T) {
 	c := New(config.Brocade{Host: "127.0.0.1", SSHPort: 1})
 	for range MaxShells + 1 {
-		if _, err := c.OpenShell(t.Context(), 80, 24); err == nil || err == ErrTooManyShells {
+		if _, err := c.OpenShell(t.Context(), 80, 24); err == nil || errors.Is(err, ErrTooManyShells) {
 			t.Fatalf("err = %v, want dial error", err)
+		}
+	}
+}
+
+func TestEnableWriterPrivilegedLoginStopsInspecting(t *testing.T) {
+	w := &enableWriter{password: "secret"}
+	if got := w.advance([]byte("\r\nICX6450#")); got != "" || w.state != enableDone {
+		t.Fatalf("priv login: reply=%q state=%v, want done", got, w.state)
+	}
+	// A later line resembling a user prompt must never spuriously send "enable".
+	if got := w.advance([]byte("\r\nICX6450>")); got != "" || w.state != enableDone {
+		t.Fatalf("post-done prompt: reply=%q state=%v, want empty", got, w.state)
+	}
+}
+
+func TestClassifyPrompt(t *testing.T) {
+	for line, want := range map[string]promptKind{
+		"":                         promptNone,
+		"normal output line":       promptNone,
+		"ICX6450>":                 promptUser,
+		"ICX6450#":                 promptPriv,
+		"ICX6450(config)#":         promptConfig,
+		"ICX6450(config-vlan-10)#": promptConfig,
+		"Password:":                promptPassword,
+		"--More--, next page":      promptMore,
+	} {
+		if got := classifyPrompt(line); got != want {
+			t.Errorf("classifyPrompt(%q) = %v, want %v", line, got, want)
 		}
 	}
 }

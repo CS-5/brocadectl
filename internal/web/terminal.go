@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io"
 	"log/slog"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/CS-5/brocadectl/internal/brocade"
 )
 
 const (
@@ -33,8 +36,9 @@ func (s *server) terminalPage(w http.ResponseWriter, _ *http.Request) {
 }
 
 type termControl struct {
-	Type       string `json:"type"`
-	Cols, Rows int
+	Type string `json:"type"`
+	Cols int    `json:"cols"`
+	Rows int    `json:"rows"`
 }
 
 // parseResize returns the size from a resize control message, clamped to a sane range.
@@ -44,6 +48,179 @@ func parseResize(b []byte) (cols, rows int, ok bool) {
 		return 0, 0, false
 	}
 	return min(m.Cols, 500), min(m.Rows, 200), true
+}
+
+// termState tracks the lifecycle phase of a browser WebSocket terminal session.
+type termState uint8
+
+const (
+	termAwaitFirst termState = iota // waiting briefly for initial resize message before opening PTY
+	termOpening                     // dialing and requesting PTY from the switch
+	termBridging                    // forwarding bytes, resizes, and pings until close or idle timeout
+	termClosed                      // session ended and resources released
+)
+
+// firstReadState tracks whether the deadline-free initial WebSocket read has already been
+// consumed during the initial-size handshake.
+type firstReadState uint8
+
+const (
+	firstReadPending firstReadState = iota
+	firstReadConsumed
+)
+
+type wsMsg struct {
+	typ websocket.MessageType
+	b   []byte
+	err error
+}
+
+type termSession struct {
+	s         *server
+	conn      *websocket.Conn
+	remote    string
+	user      string
+	ctx       context.Context
+	cancel    context.CancelFunc
+	state     termState
+	firstCh   chan wsMsg
+	firstRead firstReadState
+	cols      int
+	rows      int
+	pending   []byte
+}
+
+func newTermSession(s *server, conn *websocket.Conn, r *http.Request) *termSession {
+	ctx, cancel := context.WithCancel(r.Context())
+	user, _, _ := r.BasicAuth()
+	return &termSession{
+		s:       s,
+		conn:    conn,
+		remote:  r.RemoteAddr,
+		user:    user,
+		ctx:     ctx,
+		cancel:  cancel,
+		state:   termAwaitFirst,
+		firstCh: make(chan wsMsg, 1),
+		cols:    defaultCols,
+		rows:    defaultRows,
+	}
+}
+
+// awaitInitialSize waits up to terminalFirstResize for the browser's first frame so the
+// switch PTY opens at the real viewport size. coder/websocket closes the connection when a
+// read's context expires, so the read runs without a deadline and a timer bounds the wait.
+func (ts *termSession) awaitInitialSize() bool {
+	go func() {
+		typ, b, err := ts.conn.Read(ts.ctx)
+		ts.firstCh <- wsMsg{typ, b, err}
+	}()
+
+	timer := time.NewTimer(terminalFirstResize)
+	defer timer.Stop()
+	select {
+	case m := <-ts.firstCh:
+		ts.firstRead = firstReadConsumed
+		if m.err != nil {
+			ts.state = termClosed
+			return false
+		}
+		if m.typ == websocket.MessageText {
+			if cc, rr, ok := parseResize(m.b); ok {
+				ts.cols, ts.rows = cc, rr
+			}
+		} else {
+			ts.pending = m.b
+		}
+	case <-timer.C:
+	case <-ts.ctx.Done():
+		ts.state = termClosed
+		return false
+	}
+	ts.state = termOpening
+	return true
+}
+
+func (ts *termSession) nextMessage() (websocket.MessageType, []byte, error) {
+	if ts.firstRead == firstReadConsumed {
+		return ts.conn.Read(ts.ctx)
+	}
+	// The deadline-free first read is still pending; it is the next client message.
+	select {
+	case m := <-ts.firstCh:
+		ts.firstRead = firstReadConsumed
+		return m.typ, m.b, m.err
+	case <-ts.ctx.Done():
+		return 0, nil, ts.ctx.Err()
+	}
+}
+
+func (ts *termSession) bridge(sh brocade.Shell) {
+	ts.state = termBridging
+	idle := time.AfterFunc(terminalIdleTimeout, func() {
+		_ = ts.conn.Write(ts.ctx, websocket.MessageBinary, []byte("\r\nSession closed: idle for "+terminalIdleTimeout.String()+".\r\n"))
+		_ = ts.conn.Close(websocket.StatusPolicyViolation, "idle timeout")
+		ts.cancel()
+	})
+	defer idle.Stop()
+
+	go func() {
+		defer ts.cancel()
+		buf := make([]byte, 4096)
+		for {
+			n, err := sh.Read(buf)
+			if n > 0 && ts.conn.Write(ts.ctx, websocket.MessageBinary, buf[:n]) != nil {
+				return
+			}
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					_ = ts.conn.Close(websocket.StatusNormalClosure, "session ended")
+				}
+				return
+			}
+		}
+	}()
+	go func() {
+		t := time.NewTicker(terminalPingEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				pctx, pcancel := context.WithTimeout(ts.ctx, terminalPingEvery)
+				err := ts.conn.Ping(pctx)
+				pcancel()
+				if err != nil {
+					ts.cancel()
+					return
+				}
+			case <-ts.ctx.Done():
+				return
+			}
+		}
+	}()
+
+	if len(ts.pending) > 0 {
+		if _, err := sh.Write(ts.pending); err != nil {
+			return
+		}
+		idle.Reset(terminalIdleTimeout)
+	}
+	for {
+		typ, b, err := ts.nextMessage()
+		if err != nil {
+			return
+		}
+		if typ == websocket.MessageText {
+			if cc, rr, ok := parseResize(b); ok {
+				_ = sh.Resize(cc, rr)
+			}
+			continue
+		}
+		idle.Reset(terminalIdleTimeout)
+		if _, err := sh.Write(b); err != nil {
+			return
+		}
+	}
 }
 
 // terminalWS bridges a browser websocket to a switch shell. Binary messages carry terminal
@@ -58,145 +235,36 @@ func (s *server) terminalWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer c.CloseNow()
+	defer func() { _ = c.CloseNow() }()
 	c.SetReadLimit(terminalMaxMessage)
 
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
+	ts := newTermSession(s, c, r)
+	defer ts.cancel()
 
-	// The first message may carry the initial size. coder/websocket closes the connection
-	// when a read's context expires, so the read runs without a deadline and a timer
-	// decides when to stop waiting for it.
-	type wsMsg struct {
-		typ websocket.MessageType
-		b   []byte
-		err error
-	}
-	firstCh := make(chan wsMsg, 1)
-	go func() {
-		typ, b, err := c.Read(ctx)
-		firstCh <- wsMsg{typ, b, err}
-	}()
-
-	cols, rows := defaultCols, defaultRows
-	var pending []byte
-	first := func(m wsMsg) {
-		if m.typ == websocket.MessageText {
-			if cc, rr, ok := parseResize(m.b); ok {
-				cols, rows = cc, rr
-			}
-		} else {
-			pending = m.b
-		}
-	}
-	timer := time.NewTimer(terminalFirstResize)
-	defer timer.Stop()
-	gotFirst := false
-	select {
-	case m := <-firstCh:
-		if m.err != nil {
-			return
-		}
-		gotFirst = true
-		first(m)
-	case <-timer.C:
-	case <-ctx.Done():
+	if !ts.awaitInitialSize() {
 		return
 	}
-
-	sh, err := s.Terminal.OpenShell(ctx, cols, rows)
+	sh, err := s.Terminal.OpenShell(ts.ctx, ts.cols, ts.rows)
 	if err != nil {
-		slog.Warn("terminal open failed", "remote", r.RemoteAddr, "err", err)
-		c.Write(ctx, websocket.MessageBinary, []byte("\r\nCould not open switch session: "+err.Error()+"\r\n"))
-		c.Close(websocket.StatusInternalError, "open failed")
+		ts.state = termClosed
+		slog.Warn("terminal open failed", "remote", ts.remote, "err", err)
+		_ = c.Write(ts.ctx, websocket.MessageBinary, []byte("\r\nCould not open switch session: "+err.Error()+"\r\n"))
+		_ = c.Close(websocket.StatusInternalError, "open failed")
 		return
 	}
-	// The session can change the switch, so the planner's cached state is stale afterwards.
-	defer s.Store.RequestRefresh()
+	// The session can change the switch, so the planner's cached state may be stale afterwards.
+	defer func() {
+		ts.state = termClosed
+		s.markConfigDirty()
+		s.Store.RequestRefresh()
+	}()
 	defer sh.Close()
 
-	user, _, _ := r.BasicAuth()
 	started := time.Now()
-	slog.Info("terminal opened", "remote", r.RemoteAddr, "user", user)
+	slog.Info("terminal opened", "remote", ts.remote, "user", ts.user)
 	defer func() {
-		slog.Info("terminal closed", "remote", r.RemoteAddr, "user", user, "duration", time.Since(started).Round(time.Second))
+		slog.Info("terminal closed", "remote", ts.remote, "user", ts.user, "duration", time.Since(started).Round(time.Second))
 	}()
 
-	idle := time.AfterFunc(terminalIdleTimeout, func() {
-		c.Write(ctx, websocket.MessageBinary, []byte("\r\nSession closed: idle for "+terminalIdleTimeout.String()+".\r\n"))
-		c.Close(websocket.StatusPolicyViolation, "idle timeout")
-		cancel()
-	})
-	defer idle.Stop()
-
-	go func() {
-		defer cancel()
-		buf := make([]byte, 4096)
-		for {
-			n, err := sh.Read(buf)
-			if n > 0 && c.Write(ctx, websocket.MessageBinary, buf[:n]) != nil {
-				return
-			}
-			if err != nil {
-				if err == io.EOF {
-					c.Close(websocket.StatusNormalClosure, "session ended")
-				}
-				return
-			}
-		}
-	}()
-	go func() {
-		t := time.NewTicker(terminalPingEvery)
-		defer t.Stop()
-		for {
-			select {
-			case <-t.C:
-				pctx, pcancel := context.WithTimeout(ctx, terminalPingEvery)
-				err := c.Ping(pctx)
-				pcancel()
-				if err != nil {
-					cancel()
-					return
-				}
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-
-	if len(pending) > 0 {
-		sh.Write(pending)
-		idle.Reset(terminalIdleTimeout)
-	}
-	for {
-		var typ websocket.MessageType
-		var b []byte
-		if gotFirst {
-			var err error
-			if typ, b, err = c.Read(ctx); err != nil {
-				return
-			}
-		} else {
-			// The deadline-free first read is still pending; it is the next message.
-			select {
-			case m := <-firstCh:
-				if m.err != nil {
-					return
-				}
-				typ, b, gotFirst = m.typ, m.b, true
-			case <-ctx.Done():
-				return
-			}
-		}
-		if typ == websocket.MessageText {
-			if cc, rr, ok := parseResize(b); ok {
-				sh.Resize(cc, rr)
-			}
-			continue
-		}
-		idle.Reset(terminalIdleTimeout)
-		if _, err := sh.Write(b); err != nil {
-			return
-		}
-	}
+	ts.bridge(sh)
 }

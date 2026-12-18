@@ -67,15 +67,44 @@ func (c *CLI) Configure(ctx context.Context, cmds ...string) (string, error) {
 	return strings.Join(s.out, "\n"), nil
 }
 
+// interpContext identifies the active FastIron configuration sub-mode.
+type interpContext uint8
+
+const (
+	ctxConfig interpContext = iota
+	ctxVLAN
+	ctxInterface
+	ctxLAG
+)
+
 type interp struct {
 	d     *device
 	out   []string
-	vlan  int // non-zero inside a vlan block
+	ctx   interpContext
+	vlan  int
 	lag   *lag
 	ports []model.PortID
-	inIf  bool
 
 	errLine string // first error line the current command produced
+}
+
+func (s *interp) exit() {
+	s.ctx, s.vlan, s.lag, s.ports = ctxConfig, 0, nil, nil
+}
+
+func (s *interp) enterVLAN(id int) {
+	s.exit()
+	s.ctx, s.vlan = ctxVLAN, id
+}
+
+func (s *interp) enterInterface(ports []model.PortID) {
+	s.exit()
+	s.ctx, s.ports = ctxInterface, ports
+}
+
+func (s *interp) enterLAG(l *lag) {
+	s.exit()
+	s.ctx, s.lag = ctxLAG, l
 }
 
 func (s *interp) emit(line string) {
@@ -93,16 +122,18 @@ func (s *interp) run(cmd string) {
 	if len(f) == 0 {
 		return
 	}
-	switch {
-	case cmd == "end" || cmd == "exit":
-		s.vlan, s.lag, s.inIf, s.ports = 0, nil, false, nil
-	case s.lag != nil:
+	if cmd == "end" || cmd == "exit" {
+		s.exit()
+		return
+	}
+	switch s.ctx {
+	case ctxLAG:
 		s.runLAG(cmd, f)
-	case s.vlan != 0:
+	case ctxVLAN:
 		s.runVLAN(cmd, f)
-	case s.inIf:
+	case ctxInterface:
 		s.runIface(cmd, f)
-	default:
+	case ctxConfig:
 		s.runConfig(cmd, f)
 	}
 }
@@ -130,7 +161,7 @@ func (s *interp) runConfig(cmd string, f []string) {
 			s.fail(cmd)
 			return
 		}
-		s.vlan = id
+		s.enterVLAN(id)
 	case len(f) == 3 && f[0] == "no" && f[1] == "vlan":
 		id, err := strconv.Atoi(f[2])
 		switch {
@@ -151,7 +182,7 @@ func (s *interp) runConfig(cmd string, f []string) {
 			s.fail(cmd)
 			return
 		}
-		s.inIf, s.ports = true, ports
+		s.enterInterface(ports)
 	default:
 		s.fail(cmd)
 	}

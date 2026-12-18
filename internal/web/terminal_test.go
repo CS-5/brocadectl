@@ -81,7 +81,7 @@ func TestTerminalEchoAndResize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.CloseNow()
+	defer func() { _ = c.CloseNow() }()
 
 	if err := c.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","cols":100,"rows":30}`)); err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestTerminalEchoAndResize(t *testing.T) {
 	}
 	st.sh.mu.Unlock()
 
-	st.sh.inW.Close()
+	_ = st.sh.inW.Close()
 	if _, _, err := c.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
 		t.Errorf("close status = %v (%v)", websocket.CloseStatus(err), err)
 	}
@@ -122,7 +122,7 @@ func TestTerminalDefaultSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.CloseNow()
+	defer func() { _ = c.CloseNow() }()
 	if got := <-st.size; got != [2]int{defaultCols, defaultRows} {
 		t.Errorf("default size = %v", got)
 	}
@@ -163,7 +163,7 @@ func TestTerminalPage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := newTestServer(t, func(d *Deps) { d.Terminal = tc.term })
-			req := httptest.NewRequest("GET", "/terminal", nil)
+			req := httptest.NewRequest(http.MethodGet, "/terminal", nil)
 			req.SetBasicAuth("admin", "pw")
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
@@ -183,7 +183,7 @@ func TestTerminalDeadConnectionOpensNoShell(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.CloseNow()
+	_ = c.CloseNow()
 	time.Sleep(500 * time.Millisecond)
 	if n := st.opens.Load(); n != 0 {
 		t.Errorf("OpenShell called %d times for a closed connection", n)
@@ -216,13 +216,15 @@ func TestTerminalCloseRequestsRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","cols":80,"rows":24}`))
+	if err := c.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","cols":80,"rows":24}`)); err != nil {
+		t.Fatal(err)
+	}
 	<-term.size
 	if loads.Load() != base {
 		t.Fatal("refresh happened before the session closed")
 	}
-	term.sh.inW.Close()
-	c.Read(ctx)
+	_ = term.sh.inW.Close()
+	_, _, _ = c.Read(ctx)
 	for loads.Load() == base && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}

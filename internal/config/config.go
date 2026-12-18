@@ -3,7 +3,6 @@ package config
 
 import (
 	"errors"
-	"fmt"
 	"net/url"
 	"os"
 	"strconv"
@@ -108,7 +107,7 @@ func (c *Config) validate() error {
 	if c.Inform.Enabled {
 		u, err := url.Parse(c.Inform.URL)
 		if c.Inform.URL == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			errs = append(errs, fmt.Errorf("INFORM_URL must be an http(s) URL such as http://192.168.1.1:8080/inform when INFORM_ENABLED=true"))
+			errs = append(errs, errors.New("INFORM_URL must be an http(s) URL such as http://192.168.1.1:8080/inform when INFORM_ENABLED=true"))
 		}
 	}
 	return errors.Join(errs...)

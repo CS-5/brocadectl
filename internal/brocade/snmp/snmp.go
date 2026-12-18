@@ -3,6 +3,7 @@ package snmp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -45,7 +46,7 @@ func (c *Collector) dial(ctx context.Context) (session, func(), error) {
 	if err := g.Connect(); err != nil {
 		return nil, nil, fmt.Errorf("snmp connect: %w", err)
 	}
-	return g, func() { g.Conn.Close() }, nil
+	return g, func() { _ = g.Conn.Close() }, nil
 }
 
 func (c *Collector) newGoSNMP(ctx context.Context) (*gosnmp.GoSNMP, error) {
@@ -129,9 +130,13 @@ func collect(ctx context.Context, s session) (*model.Snapshot, error) {
 		name string
 		oid  string
 	}{
-		{"ifTable", oidIfTable}, {"ifXTable", oidIfXTable},
-		{"lldpLocPortTable", oidLLDPLocPort}, {"lldpRemTable", oidLLDPRem}, {"lldpRemManAddrTable", oidLLDPRemMan},
-		{"dot1dBasePortIfIndex", oidBasePortIf}, {"dot1qTpFdbPort", oidQFdbPort},
+		{"ifTable", oidIfTable},
+		{"ifXTable", oidIfXTable},
+		{"lldpLocPortTable", oidLLDPLocPort},
+		{"lldpRemTable", oidLLDPRem},
+		{"lldpRemManAddrTable", oidLLDPRemMan},
+		{"dot1dBasePortIfIndex", oidBasePortIf},
+		{"dot1qTpFdbPort", oidQFdbPort},
 	}
 	walk := func(name, oid string) ([]gosnmp.SnmpPDU, error) {
 		if err := ctx.Err(); err != nil {
@@ -159,7 +164,7 @@ func collect(ctx context.Context, s session) (*model.Snapshot, error) {
 
 	snap.Ports = ParsePorts(res[0], res[1])
 	if len(snap.Ports) == 0 {
-		return nil, fmt.Errorf("snmp: no physical ports found in ifTable")
+		return nil, errors.New("snmp: no physical ports found in ifTable")
 	}
 	ifIdx := ifIndexMap(snap.Ports)
 	snap.LLDP = ParseLLDP(res[3], ParseLLDPLocalPorts(res[2]), ifIdx, ParseLLDPMgmtIPs(res[4]))

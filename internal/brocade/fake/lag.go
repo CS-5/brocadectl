@@ -25,12 +25,7 @@ func (l *lag) kind() string {
 }
 
 func (l *lag) has(p model.PortID) bool {
-	for _, m := range l.ports {
-		if m == p {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(l.ports, p)
 }
 
 func (d *device) lagOf(p model.PortID) *lag {
@@ -111,13 +106,13 @@ func (s *interp) runLAGDef(cmd string) {
 	case cur != nil && (cur.dynamic != dynamic || cur.id != id):
 		s.errf("LAG %s already exists as %s id %d", name, cur.kind(), cur.id)
 	case cur != nil:
-		s.lag = cur
+		s.enterLAG(cur)
 	case s.d.lags[id] != nil:
 		s.errf("LAG id %d is already used by %s", id, s.d.lags[id].name)
 	default:
 		cur = &lag{name: name, dynamic: dynamic, id: id}
 		s.d.lags[id] = cur
-		s.lag = cur
+		s.enterLAG(cur)
 	}
 }
 

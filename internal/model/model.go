@@ -116,6 +116,48 @@ type Port struct {
 	OutDiscards uint64
 }
 
+// LinkState classifies a port's operational link status.
+type LinkState string
+
+const (
+	LinkUp       LinkState = "up"       // administratively enabled with active link
+	LinkDown     LinkState = "down"     // administratively enabled with no link
+	LinkDisabled LinkState = "disabled" // administratively shut down
+)
+
+// LinkState returns the port's effective link state from AdminUp and OperUp.
+func (p Port) LinkState() LinkState {
+	switch {
+	case !p.AdminUp:
+		return LinkDisabled
+	case p.OperUp:
+		return LinkUp
+	default:
+		return LinkDown
+	}
+}
+
+// PortMode describes how a switchport carries VLAN traffic.
+type PortMode string
+
+const (
+	PortModeAccess PortMode = "access" // untagged in one VLAN only
+	PortModeTrunk  PortMode = "trunk"  // tagged in one or more VLANs, no native VLAN
+	PortModeHybrid PortMode = "hybrid" // native (untagged) VLAN plus one or more tagged VLANs
+)
+
+// PortModeFor classifies a port's Cisco-style VLAN membership into its explicit mode.
+func PortModeFor(native int, tagged []int) PortMode {
+	switch {
+	case len(tagged) == 0:
+		return PortModeAccess
+	case native == 0:
+		return PortModeTrunk
+	default:
+		return PortModeHybrid
+	}
+}
+
 type LLDPNeighbor struct {
 	LocalPort PortID
 	ChassisID string // MAC addresses are lowercase colon form; other subtypes verbatim
@@ -152,19 +194,51 @@ type LAG struct {
 	Deployed bool
 }
 
+// LAGRole describes a port's role inside a LAG.
+type LAGRole string
+
+const (
+	LAGRoleNone      LAGRole = ""
+	LAGRolePrimary   LAGRole = "primary"
+	LAGRoleSecondary LAGRole = "secondary"
+)
+
+// PortLAGMembership captures a port's LAG relationship in one place so the planner and
+// UI agree on editability and primary delegation.
+type PortLAGMembership struct {
+	LAG  *LAG
+	Role LAGRole
+}
+
+// ManagedByPrimary reports whether FastIron rejects direct edits to this port because its
+// deployed LAG copies configuration from the primary port.
+func (m PortLAGMembership) ManagedByPrimary() bool {
+	return m.LAG != nil && m.LAG.Deployed && m.Role == LAGRoleSecondary && m.LAG.Primary != (PortID{})
+}
+
 // LAGOf returns the LAG that p belongs to, or nil.
 func (c *SwitchConfig) LAGOf(p PortID) *LAG {
 	if c == nil {
 		return nil
 	}
 	for i := range c.LAGs {
-		for _, m := range c.LAGs[i].Ports {
-			if m == p {
-				return &c.LAGs[i]
-			}
+		if slices.Contains(c.LAGs[i].Ports, p) {
+			return &c.LAGs[i]
 		}
 	}
 	return nil
+}
+
+// PortLAG returns the port's explicit LAG membership and role.
+func (c *SwitchConfig) PortLAG(p PortID) PortLAGMembership {
+	l := c.LAGOf(p)
+	if l == nil {
+		return PortLAGMembership{Role: LAGRoleNone}
+	}
+	if l.Primary == p {
+		return PortLAGMembership{LAG: l, Role: LAGRolePrimary}
+	}
+	return PortLAGMembership{LAG: l, Role: LAGRoleSecondary}
 }
 
 // LAGIntent is the desired state of a LAG. ID 0 on create lets the planner pick the lowest free id.

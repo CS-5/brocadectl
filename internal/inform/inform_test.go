@@ -3,7 +3,6 @@ package inform
 import (
 	"bytes"
 	"compress/zlib"
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,11 +19,11 @@ const testKey = "00112233445566778899aabbccddeeff"
 
 func TestCodecRoundTrip(t *testing.T) {
 	for _, gcm := range []bool{true, false} {
-		pkt, err := Encode("cc:4e:24:a2:cc:40", testKey, map[string]any{"_type": "noop", "interval": 10}, gcm)
+		pkt, err := Encode("02:ab:cd:ef:12:34", testKey, map[string]any{"_type": "noop", "interval": 10}, gcm)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(pkt[:4]) != "TNBU" || pkt[9] != 0x4e {
+		if string(pkt[:4]) != "TNBU" || pkt[9] != 0xab {
 			t.Fatalf("bad header % x", pkt[:16])
 		}
 		got, err := Decode(pkt, testKey)
@@ -42,7 +41,7 @@ func TestCodecRoundTrip(t *testing.T) {
 
 func testSnapshot() *model.Snapshot {
 	p := func(u, m, n int) model.PortID { return model.PortID{Unit: u, Module: m, Port: n} }
-	s := &model.Snapshot{System: model.System{Name: "SW-Core", ChassisMAC: "cc:4e:24:a2:cc:40", Uptime: time.Hour}}
+	s := &model.Snapshot{System: model.System{Name: "SW-Core", ChassisMAC: "02:ab:cd:ef:12:34", Uptime: time.Hour}}
 	for i := 1; i <= 48; i++ {
 		s.Ports = append(s.Ports, model.Port{ID: p(1, 1, i), AdminUp: true, OperUp: i <= 3, SpeedMbps: 1000})
 	}
@@ -50,13 +49,13 @@ func testSnapshot() *model.Snapshot {
 		s.Ports = append(s.Ports, model.Port{ID: p(1, 2, i), AdminUp: true, OperUp: i == 1, SpeedMbps: 10000})
 	}
 	s.LLDP = []model.LLDPNeighbor{
-		{LocalPort: p(1, 1, 1), ChassisID: "74:ac:b9:00:00:01", PortID: "Port 6"},
-		{LocalPort: p(1, 2, 1), ChassisID: "74:ac:b9:00:00:02", PortID: "SFP 1"},
+		{LocalPort: p(1, 1, 1), ChassisID: "02:00:00:01:00:01", PortID: "Port 6"},
+		{LocalPort: p(1, 2, 1), ChassisID: "02:00:00:01:00:02", PortID: "SFP 1"},
 	}
 	s.MACs = []model.MACEntry{
-		{MAC: "74:ac:b9:00:00:01", VLAN: 1, Port: p(1, 1, 1)},
+		{MAC: "02:00:00:01:00:01", VLAN: 1, Port: p(1, 1, 1)},
 		{MAC: "aa:00:00:00:00:01", VLAN: 1, Port: p(1, 1, 1)},
-		{MAC: "74:ac:b9:00:00:02", VLAN: 1, Port: p(1, 2, 1)},
+		{MAC: "02:00:00:01:00:02", VLAN: 1, Port: p(1, 2, 1)},
 		{MAC: "aa:00:00:00:00:02", VLAN: 50, Port: p(1, 2, 1)},
 		{MAC: "aa:00:00:00:00:03", VLAN: 50, Port: p(1, 1, 2)},
 	}
@@ -65,7 +64,7 @@ func testSnapshot() *model.Snapshot {
 
 func TestBuildPayload(t *testing.T) {
 	up := model.PortID{Unit: 1, Module: 1, Port: 1}
-	pl := BuildPayload(testSnapshot(), Identity{MAC: "cc:4e:24:a2:cc:40", IP: "10.0.0.2", UplinkPort: &up}, &State{}, time.Now())
+	pl := BuildPayload(testSnapshot(), Identity{MAC: "02:ab:cd:ef:12:34", IP: "10.0.0.2", UplinkPort: &up}, &State{}, time.Now())
 	if pl["model"] != "US48" || pl["default"] != true || pl["hostname"] != "UBNT" || pl["uplink"] != "eth0" {
 		t.Fatalf("identity fields: model=%v default=%v hostname=%v", pl["model"], pl["default"], pl["hostname"])
 	}
@@ -80,7 +79,7 @@ func TestBuildPayload(t *testing.T) {
 	if sfp["port_idx"] != 49 || sfp["media"] != "SFP+" {
 		t.Fatalf("first SFP+ port: %v", sfp)
 	}
-	if mt := sfp["mac_table"].([]map[string]any); len(mt) != 1 || mt[0]["mac"] != "74:ac:b9:00:00:02" {
+	if mt := sfp["mac_table"].([]map[string]any); len(mt) != 1 || mt[0]["mac"] != "02:00:00:01:00:02" {
 		t.Fatalf("LLDP-facing port should report only its neighbor: %v", mt)
 	}
 	if mt := ports[1]["mac_table"].([]map[string]any); len(mt) != 1 || mt[0]["vlan"] != 50 {
@@ -121,30 +120,71 @@ func TestReporterAdoptionFlow(t *testing.T) {
 			}
 			reply = map[string]any{"_type": "noop", "interval": 20}
 		}
-		pkt, _ := Encode("cc:4e:24:a2:cc:40", key, reply, true)
+		pkt, _ := Encode("02:ab:cd:ef:12:34", key, reply, true)
 		step++
-		w.Write(pkt)
+		_, _ = w.Write(pkt)
 	}))
 	defer srv.Close()
 
 	dir := t.TempDir()
 	snap := testSnapshot()
 	r := NewReporter(Options{URL: srv.URL, StateDir: dir, IP: "10.0.0.2"}, func() *model.Snapshot { return snap })
-	r.once(context.Background())
-	r.once(context.Background())
+	r.once(t.Context())
+	r.once(t.Context())
 	st := r.Status()
-	if !st.Adopted || st.CfgVersion != "abc" || st.Interval != 20*time.Second || st.LastError != "" {
+	if !st.Adopted || st.Phase != PhaseAdopted || st.CfgVersion != "abc" || st.Interval != 20*time.Second || st.LastError != "" {
 		t.Fatalf("status after adoption: %+v", st)
 	}
 
 	r2 := NewReporter(Options{URL: srv.URL, StateDir: dir}, func() *model.Snapshot { return snap })
-	if err := r2.loadState("cc:4e:24:a2:cc:40"); err != nil || r2.state.AuthKey != issued {
+	if err := r2.loadState("02:ab:cd:ef:12:34"); err != nil || r2.state.AuthKey != issued {
 		t.Fatalf("state not persisted: %v %+v", err, r2.state)
 	}
 }
 
+func TestAdoptionStateMachineTransitions(t *testing.T) {
+	var st State
+	if st.Adoption() != AdoptionPending || !st.UseGCMForEncode() {
+		t.Fatalf("zero state should be pending with GCM: %+v", st)
+	}
+
+	// setparam adopts device and stores authkey + cipher preference.
+	st, ev, changed := st.Apply(map[string]any{
+		"_type":    "setparam",
+		"mgmt_cfg": "authkey=" + testKey + "\ncfgversion=v1\nuse_aes_gcm=false\n",
+	})
+	if ev != EventSetParam || !changed || st.Adoption() != AdoptionAdopted || st.AuthKey != testKey || st.UseGCMForEncode() {
+		t.Fatalf("after adopt: ev=%q changed=%v st=%+v", ev, changed, st)
+	}
+
+	// cfgversion-only setparam updates version without losing adoption.
+	st, ev, changed = st.Apply(map[string]any{"_type": "setparam", "cfgversion": "v2"})
+	if ev != EventSetParam || !changed || st.Adoption() != AdoptionAdopted || st.CfgVersion != "v2" {
+		t.Fatalf("after cfgversion update: ev=%q changed=%v st=%+v", ev, changed, st)
+	}
+
+	// noop leaves persisted state untouched.
+	st, ev, changed = st.Apply(map[string]any{"_type": "noop", "interval": 15.0})
+	if ev != EventNoop || changed || st.Adoption() != AdoptionAdopted {
+		t.Fatalf("after noop: ev=%q changed=%v st=%+v", ev, changed, st)
+	}
+
+	// setdefault forgets device and returns to pending.
+	st, ev, changed = st.Apply(map[string]any{"_type": "setdefault"})
+	if ev != EventSetDefault || !changed || st.Adoption() != AdoptionPending || st.AuthKey != "" {
+		t.Fatalf("after setdefault: ev=%q changed=%v st=%+v", ev, changed, st)
+	}
+
+	// Reporter waiting phase when snapshot is not yet available.
+	rep := NewReporter(Options{URL: "http://ctl/inform", StateDir: t.TempDir()}, func() *model.Snapshot { return nil })
+	rep.once(t.Context())
+	if got := rep.Status(); got.Phase != PhaseWaiting || got.EffectivePhase().Label() != "Waiting for switch" {
+		t.Fatalf("waiting status = %+v", got)
+	}
+}
+
 func plainPacket(flags uint16, body []byte) []byte {
-	mac := []byte{0xcc, 0x4e, 0x24, 0xa2, 0xcc, 0x40}
+	mac := []byte{0x02, 0xab, 0xcd, 0xef, 0x12, 0x34}
 	return append(header(mac, flags, make([]byte, 16), len(body)), body...)
 }
 
@@ -152,8 +192,8 @@ func TestDecodeRejectsDecompressionBombs(t *testing.T) {
 	zeros := bytes.Repeat([]byte{0}, 20<<20)
 	var zb bytes.Buffer
 	zw := zlib.NewWriter(&zb)
-	zw.Write(zeros)
-	zw.Close()
+	_, _ = zw.Write(zeros)
+	_ = zw.Close()
 	if _, err := Decode(plainPacket(flagZlib, zb.Bytes()), testKey); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Errorf("zlib bomb: %v", err)
 	}
@@ -164,8 +204,8 @@ func TestDecodeRejectsDecompressionBombs(t *testing.T) {
 	ok := []byte(`{"_type":"noop"}`)
 	var b bytes.Buffer
 	w := zlib.NewWriter(&b)
-	w.Write(ok)
-	w.Close()
+	_, _ = w.Write(ok)
+	_ = w.Close()
 	for name, pkt := range map[string][]byte{
 		"zlib":   plainPacket(flagZlib, b.Bytes()),
 		"snappy": plainPacket(flagSnappy, snappy.Encode(nil, ok)),

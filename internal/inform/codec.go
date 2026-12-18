@@ -53,8 +53,12 @@ func Encode(mac string, key string, payload any, gcm bool) ([]byte, error) {
 	}
 	var zb bytes.Buffer
 	zw := zlib.NewWriter(&zb)
-	zw.Write(js)
-	zw.Close()
+	if _, err := zw.Write(js); err != nil {
+		return nil, fmt.Errorf("zlib write: %w", err)
+	}
+	if err := zw.Close(); err != nil {
+		return nil, fmt.Errorf("zlib close: %w", err)
+	}
 	body := zb.Bytes()
 
 	iv := make([]byte, 16)

@@ -5,7 +5,7 @@ package fake
 
 import (
 	"context"
-	"math/rand"
+	"math/rand/v2"
 	"slices"
 	"sync"
 	"time"
@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	chassisMAC = "cc:4e:24:a2:cc:40"
+	chassisMAC = "02:ab:cd:ef:12:34"
 	sysDescr   = "Brocade Communications Systems, Inc. Stacking System ICX6450-48P, IronWare Version 08.0.30uT313 Compiled on Mar 13 2020 at 12:00:00 labeled as ICX64R08030u"
 )
 
@@ -80,7 +80,7 @@ func pid(u, m, p int) model.PortID { return model.PortID{Unit: u, Module: m, Por
 func newDevice() *device {
 	d := &device{
 		started: time.Now().Add(-41*24*time.Hour - 3*time.Hour),
-		rng:     rand.New(rand.NewSource(1)),
+		rng:     rand.New(rand.NewPCG(1, 0)),
 		byID:    map[model.PortID]*portState{},
 		vlans:   map[int]*vlan{},
 		ifaces:  map[model.PortID]*iface{},
@@ -135,33 +135,33 @@ func newDevice() *device {
 	d.lags[1] = &lag{name: "Proxmox", dynamic: true, id: 1, ports: []model.PortID{pid(1, 1, 31), pid(1, 1, 32)}, primary: pid(1, 1, 31), deployed: true}
 
 	d.lldp = []model.LLDPNeighbor{
-		{LocalPort: pid(1, 1, 1), ChassisID: "74:ac:b9:00:00:01", PortID: "74:ac:b9:00:00:11", PortDescr: "Port 5", SysName: "UCG-Max", MgmtIP: "192.168.1.1"},
-		{LocalPort: pid(1, 1, 24), ChassisID: "74:ac:b9:00:00:03", PortID: "74:ac:b9:00:00:33", PortDescr: "Port 1", SysName: "SW-Cameras", MgmtIP: "192.168.1.23"},
-		{LocalPort: pid(1, 2, 1), ChassisID: "74:ac:b9:00:00:02", PortID: "74:ac:b9:00:00:22", PortDescr: "Port 9", SysName: "SW-Lab", MgmtIP: "192.168.1.22"},
+		{LocalPort: pid(1, 1, 1), ChassisID: "02:00:00:01:00:01", PortID: "02:00:00:01:00:11", PortDescr: "Port 5", SysName: "UCG-Max", MgmtIP: "192.168.1.1"},
+		{LocalPort: pid(1, 1, 24), ChassisID: "02:00:00:01:00:03", PortID: "02:00:00:01:00:33", PortDescr: "Port 1", SysName: "SW-Cameras", MgmtIP: "192.168.1.23"},
+		{LocalPort: pid(1, 2, 1), ChassisID: "02:00:00:01:00:02", PortID: "02:00:00:01:00:22", PortDescr: "Port 9", SysName: "SW-Lab", MgmtIP: "192.168.1.22"},
 	}
 	mac := func(vlan int, port model.PortID, mac string) {
 		d.macs = append(d.macs, model.MACEntry{MAC: mac, VLAN: vlan, Port: port})
 	}
-	mac(1, pid(1, 1, 1), "74:ac:b9:00:00:01")
-	mac(1, pid(1, 1, 5), "f0:2f:74:1a:2b:3c")
-	mac(1, pid(1, 1, 5), "3c:22:fb:90:11:0a")
-	mac(1, pid(1, 1, 30), "a4:83:e7:55:66:77")
-	mac(10, pid(1, 1, 10), "d8:bb:c1:00:10:01")
-	mac(10, pid(1, 1, 11), "d8:bb:c1:00:10:02")
-	mac(10, pid(1, 1, 12), "b8:27:eb:12:34:56")
-	mac(10, pid(1, 2, 1), "74:ac:b9:00:00:22")
-	mac(10, pid(1, 2, 1), "02:42:ac:11:00:02")
-	mac(10, pid(1, 2, 1), "dc:a6:32:ab:cd:ef")
-	mac(50, pid(1, 1, 15), "00:17:88:aa:bb:01")
-	mac(50, pid(1, 1, 16), "18:b4:30:00:00:07")
-	mac(50, pid(1, 1, 17), "ec:fa:bc:11:22:33")
-	mac(50, pid(1, 1, 24), "74:ac:b9:00:00:33")
-	mac(50, pid(1, 1, 24), "e4:38:83:00:aa:01")
-	mac(50, pid(1, 1, 24), "e4:38:83:00:aa:02")
-	mac(50, pid(1, 1, 24), "e4:38:83:00:aa:03")
-	mac(50, pid(1, 2, 1), "5c:aa:fd:00:de:ad")
-	mac(99, pid(1, 1, 2), "00:e0:4c:68:01:02")
-	mac(99, pid(1, 1, 1), "74:ac:b9:00:00:01")
+	mac(1, pid(1, 1, 1), "02:00:00:01:00:01")
+	mac(1, pid(1, 1, 5), "02:00:00:00:01:01")
+	mac(1, pid(1, 1, 5), "02:00:00:00:01:02")
+	mac(1, pid(1, 1, 30), "02:00:00:00:01:03")
+	mac(10, pid(1, 1, 10), "02:00:00:00:10:01")
+	mac(10, pid(1, 1, 11), "02:00:00:00:10:02")
+	mac(10, pid(1, 1, 12), "02:00:00:00:10:03")
+	mac(10, pid(1, 2, 1), "02:00:00:01:00:22")
+	mac(10, pid(1, 2, 1), "02:00:00:00:10:04")
+	mac(10, pid(1, 2, 1), "02:00:00:00:10:05")
+	mac(50, pid(1, 1, 15), "02:00:00:00:50:01")
+	mac(50, pid(1, 1, 16), "02:00:00:00:50:02")
+	mac(50, pid(1, 1, 17), "02:00:00:00:50:03")
+	mac(50, pid(1, 1, 24), "02:00:00:01:00:33")
+	mac(50, pid(1, 1, 24), "02:00:00:00:50:04")
+	mac(50, pid(1, 1, 24), "02:00:00:00:50:05")
+	mac(50, pid(1, 1, 24), "02:00:00:00:50:06")
+	mac(50, pid(1, 2, 1), "02:00:00:00:50:07")
+	mac(99, pid(1, 1, 2), "02:00:00:00:99:01")
+	mac(99, pid(1, 1, 1), "02:00:00:01:00:01")
 	return d
 }
 
@@ -186,8 +186,8 @@ func (c *Collector) Collect(ctx context.Context) (*model.Snapshot, error) {
 	for _, ps := range d.ports {
 		cfg := d.ifaces[ps.port.ID]
 		if ps.up {
-			in := ps.rateIn/2 + uint64(d.rng.Int63n(int64(ps.rateIn)+1))
-			out := ps.rateOut/2 + uint64(d.rng.Int63n(int64(ps.rateOut)+1))
+			in := ps.rateIn/2 + d.rng.Uint64N(ps.rateIn+1)
+			out := ps.rateOut/2 + d.rng.Uint64N(ps.rateOut+1)
 			ps.port.InOctets += in
 			ps.port.OutOctets += out
 			ps.port.InUcast += in / 900

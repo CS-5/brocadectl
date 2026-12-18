@@ -11,19 +11,32 @@ import (
 
 	"github.com/CS-5/brocadectl/internal/inform"
 	"github.com/CS-5/brocadectl/internal/model"
+	"github.com/CS-5/brocadectl/internal/store"
 )
 
 var funcs = template.FuncMap{
-	"bytes":     humanBytes,
-	"dur":       humanDuration,
-	"ts":        humanTime,
-	"speed":     humanSpeed,
-	"ints":      joinInts,
-	"join":      strings.Join,
-	"portslug":  portSlug,
-	"ports":     compressPorts,
-	"lagtype":   lagType,
-	"bulklabel": func(k model.BulkKind) string { return bulkKindLabels[k] },
+	"bytes":       humanBytes,
+	"dur":         humanDuration,
+	"ts":          humanTime,
+	"speed":       humanSpeed,
+	"ints":        joinInts,
+	"join":        strings.Join,
+	"portslug":    portSlug,
+	"ports":       compressPorts,
+	"lagtype":     lagType,
+	"bulklabel":   func(k model.BulkKind) string { return bulkKindLabels[k] },
+	"informclass": informPhaseClass,
+}
+
+func informPhaseClass(p inform.Phase) string {
+	switch p {
+	case inform.PhaseAdopted:
+		return "up"
+	case inform.PhaseError:
+		return "down"
+	default:
+		return "muted"
+	}
 }
 
 func humanBytes(n uint64) string {
@@ -92,6 +105,7 @@ func compressPorts(ps []model.PortID) string {
 
 type dash struct {
 	Snap                *model.Snapshot
+	Store               store.Status
 	PortsUp, PortsTotal int
 	VLANs, LAGs         int
 	Neighbors, MACs     int
@@ -100,7 +114,7 @@ type dash struct {
 
 func (s *server) dashData() dash {
 	snap, cfg := s.state()
-	d := dash{Snap: snap}
+	d := dash{Snap: snap, Store: s.Store.Status()}
 	if snap != nil {
 		d.PortsTotal, d.Neighbors, d.MACs = len(snap.Ports), len(snap.LLDP), len(snap.MACs)
 		for _, p := range snap.Ports {
@@ -122,6 +136,7 @@ func (s *server) dashData() dash {
 type portRow struct {
 	P        model.Port
 	Slug     string
+	Mode     model.PortMode
 	Native   int
 	Tagged   []int
 	Neighbor string
@@ -130,7 +145,8 @@ type portRow struct {
 	LAG         string // label of the LAG this port belongs to
 	LAGPrimary  bool
 	LAGDeployed bool
-	LAGOwner    string // slug of the primary port, set on secondary members
+	LAGLocked   bool   // true when a deployed LAG's primary port owns this port's config
+	LAGOwner    string // slug of the primary port, set on secondary members with a primary
 	LAGOwnerID  string
 }
 
@@ -174,14 +190,17 @@ func (s *server) portRows() []portRow {
 			p.Description, p.AdminUp = ic.Name, !ic.Disabled
 		}
 		native, tagged := cfg.PortMembership(p.ID, s.DefaultVLAN)
-		rows[i] = portRow{P: p, Slug: portSlug(p.ID), Native: native, Tagged: tagged,
-			Neighbor: strings.Join(nbrs[p.ID], "; "), MACs: macs[p.ID]}
-		if l := cfg.LAGOf(p.ID); l != nil {
-			rows[i].LAG, rows[i].LAGDeployed = lagLabel(l), l.Deployed
-			if l.Primary == p.ID {
-				rows[i].LAGPrimary = true
-			} else {
-				rows[i].LAGOwner, rows[i].LAGOwnerID = portSlug(l.Primary), l.Primary.String()
+		rows[i] = portRow{
+			P: p, Slug: portSlug(p.ID), Mode: model.PortModeFor(native, tagged),
+			Native: native, Tagged: tagged,
+			Neighbor: strings.Join(nbrs[p.ID], "; "), MACs: macs[p.ID],
+		}
+		if m := cfg.PortLAG(p.ID); m.LAG != nil {
+			rows[i].LAG, rows[i].LAGDeployed = lagLabel(m.LAG), m.LAG.Deployed
+			rows[i].LAGPrimary = m.Role == model.LAGRolePrimary
+			rows[i].LAGLocked = m.ManagedByPrimary()
+			if m.Role == model.LAGRoleSecondary && m.LAG.Primary != (model.PortID{}) {
+				rows[i].LAGOwner, rows[i].LAGOwnerID = portSlug(m.LAG.Primary), m.LAG.Primary.String()
 			}
 		}
 	}

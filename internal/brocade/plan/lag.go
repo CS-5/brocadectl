@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,10 +19,10 @@ const minLAGPorts = 2
 // ValidateLAG checks a LAG intent. ID 0 means "pick one" and is only meaningful to LAGCreate.
 func ValidateLAG(want model.LAGIntent) error {
 	if want.Name == "" {
-		return fmt.Errorf("LAG name is required")
+		return errors.New("LAG name is required")
 	}
 	if strings.Contains(want.Name, `"`) {
-		return fmt.Errorf("LAG name must not contain quotes")
+		return errors.New("LAG name must not contain quotes")
 	}
 	if err := validText(want.Name, 64); err != nil {
 		return fmt.Errorf("LAG name: %w", err)
@@ -123,7 +124,7 @@ func LAGCreate(cfg *model.SwitchConfig, want model.LAGIntent, opts Options) ([]s
 			}
 		}
 		if want.ID == 0 {
-			return nil, fmt.Errorf("no free LAG id")
+			return nil, errors.New("no free LAG id")
 		}
 	}
 
@@ -171,9 +172,9 @@ func LAGUpdate(cfg *model.SwitchConfig, want model.LAGIntent, opts Options) ([]s
 	}
 	switch {
 	case want.Name != cur.Name:
-		return nil, fmt.Errorf("renaming a LAG is not supported; delete and recreate it")
+		return nil, errors.New("renaming a LAG is not supported; delete and recreate it")
 	case want.Dynamic != cur.Dynamic:
-		return nil, fmt.Errorf("changing a LAG between static and dynamic is not supported; delete and recreate it")
+		return nil, errors.New("changing a LAG between static and dynamic is not supported; delete and recreate it")
 	case want.Primary != cur.Primary:
 		return nil, fmt.Errorf("changing the primary port of LAG %s is not supported; delete and recreate it", cur.Name)
 	}

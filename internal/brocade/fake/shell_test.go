@@ -1,6 +1,7 @@
 package fake
 
 import (
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ type term struct {
 	buf strings.Builder
 }
 
-func (tm *term) send(s string) { tm.t.Helper(); tm.sh.Write([]byte(s)) }
+func (tm *term) send(s string) { tm.t.Helper(); _, _ = tm.sh.Write([]byte(s)) }
 
 func (tm *term) expect(want string) string {
 	tm.t.Helper()
@@ -86,7 +87,7 @@ func TestShell(t *testing.T) {
 
 	tm.send("exit\r")
 	tm.expect("Connection closed.")
-	if _, err := sh.Read(make([]byte, 8)); err != io.EOF {
+	if _, err := sh.Read(make([]byte, 8)); !errors.Is(err, io.EOF) {
 		t.Errorf("read after exit = %v, want EOF", err)
 	}
 	if _, err := sh.Write([]byte("x")); err == nil {
@@ -101,7 +102,7 @@ func TestShellClose(t *testing.T) {
 	b := make([]byte, 4096)
 	for {
 		if _, err := sh.Read(b); err != nil {
-			if err != io.EOF {
+			if !errors.Is(err, io.EOF) {
 				t.Fatal(err)
 			}
 			return

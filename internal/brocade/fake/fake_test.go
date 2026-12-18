@@ -19,7 +19,7 @@ func TestCollect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s1.Ports) != 52 || s1.System.ChassisMAC != "cc:4e:24:a2:cc:40" || s1.System.Version != "08.0.30u" || len(s1.LLDP) != 3 || len(s1.MACs) < 18 {
+	if len(s1.Ports) != 52 || s1.System.ChassisMAC != "02:ab:cd:ef:12:34" || s1.System.Version != "08.0.30u" || len(s1.LLDP) != 3 || len(s1.MACs) < 18 {
 		t.Fatalf("ports=%d sys=%+v lldp=%d macs=%d", len(s1.Ports), s1.System, len(s1.LLDP), len(s1.MACs))
 	}
 	if s1.Ports[0].ID != pid(1, 1, 1) || s1.Ports[51].ID != pid(1, 2, 4) || s1.Ports[48].SpeedMbps != 10000 {
@@ -217,10 +217,10 @@ func TestVLANLifecycle(t *testing.T) {
 func TestConcurrent(t *testing.T) {
 	col, cli := New()
 	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		wg.Add(2)
-		go func() { defer wg.Done(); col.Collect(ctx) }()
-		go func() { defer wg.Done(); cli.Configure(ctx, "interface ethernet 1/1/3", "port-name x") }()
+		go func() { defer wg.Done(); _, _ = col.Collect(ctx) }()
+		go func() { defer wg.Done(); _, _ = cli.Configure(ctx, "interface ethernet 1/1/3", "port-name x") }()
 	}
 	wg.Wait()
 }
@@ -229,7 +229,7 @@ func TestConcurrent(t *testing.T) {
 // (access, trunk with no native VLAN, dual-mode hybrid, disabled).
 func TestDisplayedStateIsNoOp(t *testing.T) {
 	col, cli := New()
-	ctx := context.Background()
+	ctx := t.Context()
 	snap, err := col.Collect(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +264,7 @@ func TestDisplayedStateIsNoOp(t *testing.T) {
 
 func TestTrunkHasNoNative(t *testing.T) {
 	_, cli := New()
-	cfg, _ := cli.ReadConfig(context.Background())
+	cfg, _ := cli.ReadConfig(t.Context())
 	if n, tg := cfg.PortMembership(model.PortID{Unit: 1, Module: 1, Port: 1}, 1); n != 0 || len(tg) != 3 {
 		t.Fatalf("uplink trunk: native %d tagged %v", n, tg)
 	}

@@ -35,8 +35,21 @@ func redact(cmds []string) []string {
 
 var errNoChange = errors.New("no changes: the switch already matches")
 
+// planPhase is the explicit lifecycle phase of a preview/apply operation.
+type planPhase string
+
+const (
+	phaseIdle         planPhase = ""
+	phasePlanned      planPhase = "planned"       // valid plan with commands ready to apply
+	phaseNoChange     planPhase = "no-change"     // switch already matches desired state
+	phaseInvalid      planPhase = "invalid"       // input or precondition validation failed
+	phaseApplyError   planPhase = "apply-error"   // switch or transport returned an error during apply
+	phaseApplyPartial planPhase = "apply-partial" // post-apply re-plan found commands still not reflected
+)
+
 // result is the outcome shared by every preview/apply view.
 type result struct {
+	Phase  planPhase
 	Cmds   []string
 	Err    string
 	Output string
@@ -44,13 +57,39 @@ type result struct {
 
 func (r *result) res() *result { return r }
 
-// finish records the planned commands; a plan with nothing to do is an error.
-func (r *result) finish(cmds []string, err error) error {
-	if err == nil && len(cmds) == 0 {
-		err = errNoChange
+// CanApply reports whether the result has commands that can be submitted to /apply.
+func (r *result) CanApply() bool {
+	return len(r.Cmds) > 0 && (r.Phase == phasePlanned || r.Phase == phaseApplyError || r.Phase == phaseApplyPartial)
+}
+
+// CmdsHeading describes the command block according to the current plan phase.
+func (r *result) CmdsHeading() string {
+	switch r.Phase {
+	case phaseApplyPartial:
+		return "Remaining commands:"
+	case phaseApplyError:
+		return "Commands (apply failed):"
+	default:
+		return "Commands to run:"
 	}
+}
+
+// finish records the planned commands and transitions Phase; a plan with nothing to do
+// transitions to phaseNoChange.
+func (r *result) finish(cmds []string, err error) error {
+	if err != nil {
+		r.Phase = phaseInvalid
+		r.Cmds = nil
+		return err
+	}
+	if len(cmds) == 0 {
+		r.Phase = phaseNoChange
+		r.Cmds = nil
+		return errNoChange
+	}
+	r.Phase = phasePlanned
 	r.Cmds = cmds
-	return err
+	return nil
 }
 
 type planned interface{ res() *result }
@@ -66,7 +105,11 @@ func (s *server) preview(w http.ResponseWriter, r *http.Request, tmpl string, fn
 	}
 	v, err := fn(r)
 	if err != nil {
-		v.res().Err = err.Error()
+		res := v.res()
+		if res.Phase == phaseIdle {
+			res.Phase = phaseInvalid
+		}
+		res.Err = err.Error()
 	}
 	s.frag(w, tmpl, v)
 }
@@ -81,6 +124,9 @@ func (s *server) apply(w http.ResponseWriter, r *http.Request, tmpl, label strin
 	v, err := fn(r)
 	res := v.res()
 	if err != nil {
+		if res.Phase == phaseIdle {
+			res.Phase = phaseInvalid
+		}
 		res.Err = err.Error()
 		s.frag(w, tmpl, v)
 		return
@@ -88,15 +134,20 @@ func (s *server) apply(w http.ResponseWriter, r *http.Request, tmpl, label strin
 	out, err := s.configure(r.Context(), label, res.Cmds, true)
 	s.refresh(r.Context())
 	if err != nil {
+		res.Phase = phaseApplyError
 		res.Err, res.Output = err.Error(), out
 		s.frag(w, tmpl, v)
 		return
 	}
+	s.markConfigDirty()
 	// Not every FastIron rejection carries a recognizable error prefix, so re-plan the same
 	// intent against the freshly read running-config: anything left over did not take effect.
 	if _, cfgErr := s.Store.Config(); cfgErr == nil {
 		if again, err := fn(r); err == nil && len(again.res().Cmds) > 0 {
-			res.Err = "the switch did not apply everything; these commands are still pending:\n" + strings.Join(again.res().Cmds, "\n")
+			remaining := again.res().Cmds
+			res.Phase = phaseApplyPartial
+			res.Cmds = remaining
+			res.Err = "the switch did not apply everything; these commands are still pending:\n" + strings.Join(remaining, "\n")
 			res.Output = out
 			s.frag(w, tmpl, v)
 			return
@@ -301,15 +352,17 @@ type cliRun struct {
 }
 
 type cliView struct {
-	Output  string
-	Err     string
-	History []cliRun
+	Output    string
+	Err       string
+	History   []cliRun
+	SaveState saveState
+	OOB       bool
 }
 
 func (s *server) cliView() cliView {
 	s.histMu.Lock()
 	defer s.histMu.Unlock()
-	return cliView{History: slices.Clone(s.history)}
+	return cliView{History: slices.Clone(s.history), SaveState: s.saveState()}
 }
 
 func (s *server) record(run cliRun) {
@@ -326,8 +379,18 @@ func (s *server) runCLI(ctx context.Context, cmds []string, config bool) (out, e
 	var err error
 	if config {
 		out, err = s.configure(ctx, "cli", cmds, false)
+		if err == nil {
+			s.markConfigDirty()
+		}
 	} else {
 		out, err = s.execCLI(ctx, cmds)
+		if err == nil {
+			for _, cmd := range cmds {
+				if cmd == "write memory" || cmd == "write mem" {
+					s.markConfigSaved()
+				}
+			}
+		}
 	}
 	if err != nil {
 		errMsg = err.Error()
@@ -353,7 +416,7 @@ func (s *server) execCLI(ctx context.Context, cmds []string) (string, error) {
 
 func (s *server) cliRun(w http.ResponseWriter, r *http.Request) {
 	var cmds []string
-	for _, l := range strings.Split(r.PostFormValue("commands"), "\n") {
+	for l := range strings.SplitSeq(r.PostFormValue("commands"), "\n") {
 		if l = strings.TrimSpace(l); l != "" {
 			cmds = append(cmds, l)
 		}
@@ -365,7 +428,7 @@ func (s *server) cliRun(w http.ResponseWriter, r *http.Request) {
 		out, errMsg = s.runCLI(r.Context(), cmds, r.PostFormValue("config") != "")
 	}
 	v := s.cliView()
-	v.Output, v.Err = out, errMsg
+	v.Output, v.Err, v.OOB = out, errMsg, true
 	s.frag(w, "cliresult", v)
 }
 
@@ -379,6 +442,8 @@ func (s *server) save(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.Error("write memory failed", "err", err)
 		out = "write memory failed: " + err.Error() + "\n" + out
+	} else {
+		s.markConfigSaved()
 	}
 	s.toast(w, out)
 }

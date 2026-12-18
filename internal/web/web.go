@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/CS-5/brocadectl/internal/brocade"
@@ -41,6 +42,29 @@ type Deps struct {
 	Fake         bool
 }
 
+// saveState tracks whether running-config has changes not yet written to startup-config.
+type saveState int32
+
+const (
+	saveUnknown saveState = iota // startup: pre-existing switch dirty state is unknown
+	saveClean                    // write memory succeeded with no later config writes
+	saveDirty                    // a config write, CLI config batch, or terminal session ran since last save
+)
+
+func (s saveState) String() string {
+	switch s {
+	case saveClean:
+		return "clean"
+	case saveDirty:
+		return "dirty"
+	default:
+		return "unknown"
+	}
+}
+
+func (s saveState) Dirty() bool { return s == saveDirty }
+func (s saveState) Clean() bool { return s == saveClean }
+
 type server struct {
 	Deps
 	pages map[string]*template.Template
@@ -48,9 +72,15 @@ type server struct {
 
 	writeMu sync.Mutex // serializes switch writes so command batches never interleave
 
+	saveStatus atomic.Int32 // saveState
+
 	histMu  sync.Mutex
 	history []cliRun
 }
+
+func (s *server) saveState() saveState { return saveState(s.saveStatus.Load()) }
+func (s *server) markConfigDirty()     { s.saveStatus.Store(int32(saveDirty)) }
+func (s *server) markConfigSaved()     { s.saveStatus.Store(int32(saveClean)) }
 
 func New(d Deps) http.Handler {
 	s := &server{Deps: d, pages: map[string]*template.Template{}}
@@ -92,7 +122,7 @@ func New(d Deps) http.Handler {
 	mux.Handle("GET /static/", http.FileServerFS(assets))
 
 	root := http.NewServeMux()
-	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") })
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, "ok") })
 	root.Handle("/", s.basicAuth(http.NewCrossOriginProtection().Handler(mux)))
 	return root
 }
@@ -117,7 +147,13 @@ func (s *server) basicAuth(next http.Handler) http.Handler {
 type pageData struct {
 	Title, Nav string
 	Banners    []string
+	SaveState  saveState
 	Data       any
+}
+
+type toastData struct {
+	Msg       string
+	SaveState saveState
 }
 
 func (s *server) banners() []string {
@@ -135,7 +171,7 @@ func (s *server) banners() []string {
 }
 
 func (s *server) page(w http.ResponseWriter, name, title string, data any) {
-	s.exec(w, s.pages[name], "layout", pageData{Title: title, Nav: name, Banners: s.banners(), Data: data})
+	s.exec(w, s.pages[name], "layout", pageData{Title: title, Nav: name, Banners: s.banners(), SaveState: s.saveState(), Data: data})
 }
 
 func (s *server) frag(w http.ResponseWriter, name string, data any) {
@@ -155,7 +191,8 @@ func (s *server) view(name, title, frag string, data func(*http.Request) any) ht
 	}
 }
 
-// toast replaces the toast area with msg and fires the given htmx events.
+// toast replaces the toast area with msg, updates the Save config button out-of-band,
+// and fires the given htmx events.
 func (s *server) toast(w http.ResponseWriter, msg string, triggers ...string) {
 	h := w.Header()
 	h.Set("HX-Retarget", "#toast")
@@ -163,7 +200,7 @@ func (s *server) toast(w http.ResponseWriter, msg string, triggers ...string) {
 	if len(triggers) > 0 {
 		h.Set("HX-Trigger", strings.Join(triggers, ","))
 	}
-	s.frag(w, "toast", msg)
+	s.frag(w, "toast", toastData{Msg: msg, SaveState: s.saveState()})
 }
 
 func (s *server) exec(w http.ResponseWriter, t *template.Template, name string, data any) {
@@ -175,7 +212,7 @@ func (s *server) exec(w http.ResponseWriter, t *template.Template, name string, 
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Add("Vary", "HX-Request")
-	buf.WriteTo(w)
+	_, _ = buf.WriteTo(w)
 }
 
 func (s *server) state() (*model.Snapshot, *model.SwitchConfig) {
@@ -193,7 +230,15 @@ type planEnv struct {
 func (s *server) env() (planEnv, error) {
 	snap, cfg := s.state()
 	if snap == nil || cfg == nil {
-		return planEnv{}, errors.New("switch state not loaded yet")
+		st := s.Store.Status()
+		switch {
+		case snap == nil && st.Snapshot.State == store.SyncError:
+			return planEnv{}, fmt.Errorf("switch snapshot unavailable: %w", st.Snapshot.Err)
+		case cfg == nil && st.Config.State == store.SyncError:
+			return planEnv{}, fmt.Errorf("running-config unavailable: %w", st.Config.Err)
+		default:
+			return planEnv{}, errors.New("switch state not loaded yet")
+		}
 	}
 	return planEnv{snap, cfg, plan.OptionsFor(snap.System.Version, s.DefaultVLAN)}, nil
 }

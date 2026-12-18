@@ -29,12 +29,37 @@ var (
 	moreRe     = regexp.MustCompile(`--More--[^\n]*`)
 )
 
-func isUserPrompt(line string) bool {
-	return strings.HasSuffix(line, ">") && promptRe.MatchString(line)
-}
+// promptKind classifies the trailing line of FastIron CLI output.
+type promptKind uint8
 
-func isPrivPrompt(line string) bool {
-	return strings.HasSuffix(line, "#") && promptRe.MatchString(line)
+const (
+	promptNone     promptKind = iota
+	promptUser                // unprivileged exec prompt, e.g. "ICX6450>"
+	promptPriv                // privileged exec prompt, e.g. "ICX6450#"
+	promptConfig              // configuration mode prompt, e.g. "ICX6450(config)#"
+	promptPassword            // interactive password prompt, e.g. "Password:"
+	promptMore                // pager prompt, e.g. "--More--..."
+)
+
+func classifyPrompt(line string) promptKind {
+	switch {
+	case line == "":
+		return promptNone
+	case strings.Contains(line, "--More--"):
+		return promptMore
+	case passwordRe.MatchString(line):
+		return promptPassword
+	case !promptRe.MatchString(line):
+		return promptNone
+	case strings.HasSuffix(line, ">"):
+		return promptUser
+	case strings.HasSuffix(line, "#") && strings.Contains(line, "(config"):
+		return promptConfig
+	case strings.HasSuffix(line, "#"):
+		return promptPriv
+	default:
+		return promptNone
+	}
 }
 
 // Client implements brocade.CLI. Each call opens its own connection, so there is no
@@ -132,7 +157,7 @@ var errorPrefixes = []string{
 // The CLI marks the offending token with a caret line, so leading spaces and carets are
 // ignored before matching the case-sensitive prefixes.
 func errorLine(out string) string {
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		line = strings.TrimLeft(line, " \t^")
 		for _, p := range errorPrefixes {
 			if strings.HasPrefix(line, p) {
@@ -157,7 +182,7 @@ func (c *Client) Exec(ctx context.Context, cmds ...string) (string, error) {
 	return c.run(ctx, func(s *shell) (string, error) {
 		var outs []string
 		for _, cmd := range cmds {
-			out, _, err := s.send(cmd)
+			out, _, _, err := s.send(cmd)
 			if err != nil {
 				return strings.Join(outs, "\n"), err
 			}
@@ -175,15 +200,15 @@ func (c *Client) Configure(ctx context.Context, cmds ...string) (string, error) 
 		return "", nil
 	}
 	return c.run(ctx, func(s *shell) (string, error) {
-		if _, prompt, err := s.send("configure terminal"); err != nil {
+		if _, prompt, kind, err := s.send("configure terminal"); err != nil {
 			return "", err
-		} else if !strings.Contains(prompt, "(config") {
+		} else if kind != promptConfig {
 			return "", fmt.Errorf("could not enter configuration mode (prompt %q)", prompt)
 		}
 		var outs []string
 		var runErr error
 		for _, cmd := range cmds {
-			out, _, err := s.send(cmd)
+			out, _, _, err := s.send(cmd)
 			outs = append(outs, out)
 			if err == nil {
 				err = rejected(cmd, out)
@@ -193,7 +218,7 @@ func (c *Client) Configure(ctx context.Context, cmds ...string) (string, error) 
 				break
 			}
 		}
-		if _, _, err := s.send("end"); err != nil && runErr == nil {
+		if _, _, _, err := s.send("end"); err != nil && runErr == nil {
 			runErr = err
 		}
 		return join(outs), runErr
@@ -233,30 +258,33 @@ func (c *Client) run(ctx context.Context, fn func(*shell) (string, error)) (stri
 		return "", fmt.Errorf("connect %s: %w", addr, err)
 	}
 	// The connection deadline bounds the whole call, including blocked reads.
-	conn.SetDeadline(deadline)
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return "", fmt.Errorf("set deadline %s: %w", addr, err)
+	}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		select {
 		case <-ctx.Done():
-			conn.Close()
+			_ = conn.Close()
 		case <-done:
 		}
 	}()
 
 	sc, chans, reqs, err := gossh.NewClientConn(conn, addr, cc)
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return "", fmt.Errorf("ssh handshake with %s: %w", addr, err)
 	}
 	client := gossh.NewClient(sc, chans, reqs)
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	sess, err := client.NewSession()
 	if err != nil {
 		return "", err
 	}
-	defer sess.Close()
+	defer func() { _ = sess.Close() }()
 	if err := sess.RequestPty("vt100", 50, 511, gossh.TerminalModes{gossh.ECHO: 0}); err != nil {
 		return "", fmt.Errorf("request pty: %w", err)
 	}
@@ -291,7 +319,7 @@ func (c *Client) address() string {
 
 func ctxErr(ctx context.Context, err error) error {
 	if err != nil && ctx.Err() != nil {
-		return fmt.Errorf("%w: %v", ctx.Err(), err)
+		return fmt.Errorf("%w: %w", ctx.Err(), err)
 	}
 	return err
 }
@@ -339,16 +367,16 @@ func newShell(in io.Writer, out io.Reader) *shell {
 func (s *shell) stop() { s.once.Do(func() { close(s.done) }) }
 
 func (s *shell) login(enablePassword string) error {
-	_, prompt, err := s.read(false)
+	_, _, kind, err := s.read(false)
 	if err != nil {
 		return fmt.Errorf("waiting for prompt: %w", err)
 	}
-	if isUserPrompt(prompt) {
+	if kind == promptUser {
 		if err := s.enable(enablePassword); err != nil {
 			return err
 		}
 	}
-	_, _, err = s.send("skip-page-display")
+	_, _, _, err = s.send("skip-page-display")
 	return err
 }
 
@@ -356,63 +384,66 @@ func (s *shell) enable(password string) error {
 	if _, err := io.WriteString(s.in, "enable\r"); err != nil {
 		return err
 	}
-	_, prompt, err := s.read(true)
+	_, _, kind, err := s.read(true)
 	if err != nil {
 		return fmt.Errorf("enable: %w", err)
 	}
-	if passwordRe.MatchString(prompt) {
+	if kind == promptPassword {
 		if _, err := io.WriteString(s.in, password+"\r"); err != nil {
 			return err
 		}
-		if _, prompt, err = s.read(false); err != nil {
+		if _, _, kind, err = s.read(false); err != nil {
 			return fmt.Errorf("enable: %w", err)
 		}
 	}
-	if !isPrivPrompt(prompt) {
+	if kind != promptPriv && kind != promptConfig {
 		return errors.New("enable failed: still at user prompt (check BROCADE_ENABLE_PASSWORD)")
 	}
 	return nil
 }
 
 // send runs one command and returns its output (without the echoed command or the
-// trailing prompt) and the prompt that followed.
-func (s *shell) send(cmd string) (out, prompt string, err error) {
+// trailing prompt), the prompt text, and its classified prompt kind.
+func (s *shell) send(cmd string) (out, prompt string, kind promptKind, err error) {
 	if _, err = io.WriteString(s.in, cmd+"\r"); err != nil {
-		return "", "", err
+		return "", "", promptNone, err
 	}
-	raw, prompt, err := s.read(false)
+	raw, prompt, kind, err := s.read(false)
 	if err != nil {
-		return "", "", fmt.Errorf("%q: %w", cmd, err)
+		return "", "", promptNone, fmt.Errorf("%q: %w", cmd, err)
 	}
-	return clean(raw, cmd), prompt, nil
+	return clean(raw, cmd), prompt, kind, nil
 }
 
-// read accumulates output until the last line looks like a prompt (or, with
+// read accumulates output until the last line matches a recognized prompt (or, with
 // allowPassword, a "Password:" prompt). It pages through any --More-- it sees.
-func (s *shell) read(allowPassword bool) (text, prompt string, err error) {
+func (s *shell) read(allowPassword bool) (text, prompt string, kind promptKind, err error) {
 	for {
 		lastNL := strings.LastIndexByte(s.buf, '\n')
 		last := strings.TrimRight(ansiRe.ReplaceAllString(s.buf[lastNL+1:], ""), "\r ")
 		last = strings.TrimLeft(last, "\r")
-		switch {
-		case promptRe.MatchString(last) && last != "":
+		switch k := classifyPrompt(last); k {
+		case promptUser, promptPriv, promptConfig:
 			text, s.buf = s.buf[:lastNL+1], ""
-			return text, last, nil
-		case allowPassword && passwordRe.MatchString(last):
-			text, s.buf = s.buf[:lastNL+1], ""
-			return text, last, nil
-		case strings.Contains(last, "--More--"):
+			return text, last, k, nil
+		case promptPassword:
+			if allowPassword {
+				text, s.buf = s.buf[:lastNL+1], ""
+				return text, last, k, nil
+			}
+		case promptMore:
 			s.buf = s.buf[:lastNL+1] + "\n"
 			if _, err := io.WriteString(s.in, " "); err != nil {
-				return "", "", err
+				return "", "", promptNone, err
 			}
+		case promptNone:
 		}
 		c := <-s.rx
 		if c.err != nil {
 			if errors.Is(c.err, io.EOF) {
-				return "", "", errors.New("connection closed by switch")
+				return "", "", promptNone, errors.New("connection closed by switch")
 			}
-			return "", "", c.err
+			return "", "", promptNone, c.err
 		}
 		s.buf += string(c.b)
 	}

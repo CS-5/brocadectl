@@ -52,20 +52,20 @@ func (c *Client) openShell(ctx context.Context, cols, rows int) (*termShell, err
 	go func() {
 		select {
 		case <-ctx.Done():
-			conn.Close()
+			_ = conn.Close()
 		case <-hsDone:
 		}
 	}()
 	sc, chans, reqs, err := gossh.NewClientConn(conn, addr, cc)
 	close(hsDone)
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, fmt.Errorf("ssh handshake with %s: %w", addr, ctxErr(ctx, err))
 	}
 	client := gossh.NewClient(sc, chans, reqs)
 	sess, err := client.NewSession()
 	if err != nil {
-		client.Close()
+		_ = client.Close()
 		return nil, err
 	}
 	pr, pw := io.Pipe()
@@ -82,13 +82,13 @@ func (c *Client) openShell(ctx context.Context, cols, rows int) (*termShell, err
 		}
 	}
 	if err != nil {
-		sess.Close()
-		client.Close()
+		_ = sess.Close()
+		_ = client.Close()
 		return nil, err
 	}
 	go func() {
-		sess.Wait()
-		pw.Close()
+		_ = sess.Wait()
+		_ = pw.Close()
 	}()
 	return t, nil
 }
@@ -118,13 +118,22 @@ func (t *termShell) Resize(cols, rows int) error { return t.sess.WindowChange(ro
 
 func (t *termShell) Close() error {
 	t.once.Do(func() {
-		t.sess.Close()
-		t.client.Close()
-		t.pr.Close()
+		_ = t.sess.Close()
+		_ = t.client.Close()
+		_ = t.pr.Close()
 		t.release()
 	})
 	return nil
 }
+
+// enableState tracks the auto-enable handshake at the start of an interactive PTY shell.
+type enableState uint8
+
+const (
+	enableAwaitPrompt   enableState = iota // waiting for initial switch greeting prompt
+	enableAwaitPassword                    // "enable" sent; waiting for Password: or privileged prompt
+	enableDone                             // privileged prompt reached (or password sent); pass-through only
+)
 
 // enableWriter forwards session output and, until the first privileged prompt, drives the
 // login: at ">" it sends "enable", at "Password:" it sends the enable password.
@@ -134,7 +143,7 @@ type enableWriter struct {
 	password string
 
 	mu    sync.Mutex
-	stage int // 0 awaiting user prompt, 1 enable sent, 2 done
+	state enableState
 	tail  string
 }
 
@@ -146,13 +155,13 @@ func (w *enableWriter) Write(p []byte) (int, error) {
 	reply := w.advance(p)
 	w.mu.Unlock()
 	if reply != "" {
-		w.send([]byte(reply))
+		_, _ = w.send([]byte(reply))
 	}
 	return len(p), nil
 }
 
 func (w *enableWriter) advance(p []byte) string {
-	if w.stage == 2 {
+	if w.state == enableDone {
 		return ""
 	}
 	w.tail += string(p)
@@ -161,15 +170,27 @@ func (w *enableWriter) advance(p []byte) string {
 	}
 	last := w.tail[strings.LastIndexByte(w.tail, '\n')+1:]
 	last = strings.TrimRight(ansiRe.ReplaceAllString(last, ""), "\r ")
-	switch {
-	case w.stage == 0 && isUserPrompt(last):
-		w.stage, w.tail = 1, ""
-		return "enable\r"
-	case w.stage == 1 && passwordRe.MatchString(last):
-		w.stage, w.tail = 2, ""
-		return w.password + "\r"
-	case w.stage == 1 && isPrivPrompt(last):
-		w.stage = 2
+	last = strings.TrimLeft(last, "\r")
+	kind := classifyPrompt(last)
+	switch w.state {
+	case enableAwaitPrompt:
+		switch kind {
+		case promptUser:
+			w.state, w.tail = enableAwaitPassword, ""
+			return "enable\r"
+		case promptPriv, promptConfig:
+			// Already privileged on login; stop inspecting subsequent terminal output.
+			w.state, w.tail = enableDone, ""
+		}
+	case enableAwaitPassword:
+		switch kind {
+		case promptPassword:
+			w.state, w.tail = enableDone, ""
+			return w.password + "\r"
+		case promptPriv, promptConfig:
+			w.state, w.tail = enableDone, ""
+		}
+	case enableDone:
 	}
 	return ""
 }

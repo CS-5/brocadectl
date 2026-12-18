@@ -4,7 +4,7 @@ package runcfg
 import (
 	"cmp"
 	"context"
-	"fmt"
+	"errors"
 	"regexp"
 	"slices"
 	"strconv"
@@ -24,6 +24,16 @@ func Fetch(ctx context.Context, cli brocade.CLI) (*model.SwitchConfig, error) {
 	return Parse(out)
 }
 
+// parseSection identifies which top-level running-config stanza is currently open.
+type parseSection uint8
+
+const (
+	sectionTop parseSection = iota
+	sectionVLAN
+	sectionInterface
+	sectionLAG
+)
+
 // Parse extracts VLAN names, tagged/untagged membership, per-interface
 // port-name, disable and dual-mode settings, and lag blocks (name, type, id, ports,
 // primary-port, deploy). Lines it does not understand are ignored.
@@ -40,14 +50,15 @@ func Parse(raw string) (*model.SwitchConfig, error) {
 		Raw:        raw,
 	}
 	if strings.TrimSpace(raw) == "" {
-		return nil, fmt.Errorf("empty running-config")
+		return nil, errors.New("empty running-config")
 	}
 	vlans := map[int]*model.VLAN{}
+	section := sectionTop
 	var curVLAN *model.VLAN
 	var curPorts []model.PortID
 	var curLAG *model.LAG
 
-	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r", ""), "\n") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(raw, "\r", ""), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			continue
@@ -56,12 +67,12 @@ func Parse(raw string) (*model.SwitchConfig, error) {
 		f := strings.Fields(trimmed)
 
 		if !indented {
-			curVLAN, curPorts, curLAG = nil, nil, nil
+			section, curVLAN, curPorts, curLAG = sectionTop, nil, nil, nil
 			switch {
 			case f[0] == "lag":
 				if name, dynamic, id, ok := ParseLAGHeader(trimmed); ok {
 					cfg.LAGs = append(cfg.LAGs, model.LAG{Name: name, Dynamic: dynamic, ID: id})
-					curLAG = &cfg.LAGs[len(cfg.LAGs)-1]
+					section, curLAG = sectionLAG, &cfg.LAGs[len(cfg.LAGs)-1]
 				}
 			case f[0] == "vlan" && len(f) >= 2:
 				id, err := strconv.Atoi(f[1])
@@ -74,15 +85,18 @@ func Parse(raw string) (*model.SwitchConfig, error) {
 					vlans[id] = v
 				}
 				v.Name = vlanName(f[2:])
-				curVLAN = v
+				section, curVLAN = sectionVLAN, v
 			case f[0] == "interface" && len(f) >= 3 && (f[1] == "ethe" || f[1] == "ethernet"):
-				curPorts = ParsePortList(f[1:])
+				if ports := ParsePortList(f[1:]); len(ports) > 0 {
+					section, curPorts = sectionInterface, ports
+				}
 			}
 			continue
 		}
 
-		switch {
-		case curLAG != nil:
+		switch section {
+		case sectionTop:
+		case sectionLAG:
 			switch {
 			case f[0] == "ports":
 				curLAG.Ports = append(curLAG.Ports, ParsePortList(f[1:])...)
@@ -91,14 +105,16 @@ func Parse(raw string) (*model.SwitchConfig, error) {
 			case f[0] == "deploy":
 				curLAG.Deployed = true
 			}
-		case curVLAN != nil && len(f) >= 2 && (f[0] == "tagged" || f[0] == "untagged"):
-			ports := ParsePortList(f[1:])
-			if f[0] == "tagged" {
-				curVLAN.Tagged = append(curVLAN.Tagged, ports...)
-			} else {
-				curVLAN.Untagged = append(curVLAN.Untagged, ports...)
+		case sectionVLAN:
+			if len(f) >= 2 && (f[0] == "tagged" || f[0] == "untagged") {
+				ports := ParsePortList(f[1:])
+				if f[0] == "tagged" {
+					curVLAN.Tagged = append(curVLAN.Tagged, ports...)
+				} else {
+					curVLAN.Untagged = append(curVLAN.Untagged, ports...)
+				}
 			}
-		case len(curPorts) > 0:
+		case sectionInterface:
 			for _, p := range curPorts {
 				ic := cfg.Interfaces[p]
 				ic.Port = p
@@ -160,32 +176,61 @@ func vlanName(f []string) string {
 	return ""
 }
 
+// portListState is the lexer state for FastIron ethernet port lists.
+type portListState uint8
+
+const (
+	portListSkip           portListState = iota // outside an ethernet group (e.g. lag tokens)
+	portListExpectPort                          // saw "ethe"/"ethernet"; expecting a port ID
+	portListAfterPort                           // parsed a port ID; expecting another port ID or "to"
+	portListExpectRangeEnd                      // saw "to" after a port ID; expecting the range endpoint
+)
+
 // ParsePortList reads groups like "ethe 1/1/1 to 1/1/4 ethernet 1/2/1"; lag and other
 // non-ethernet groups are skipped.
 func ParsePortList(f []string) []model.PortID {
 	var out []model.PortID
 	var last model.PortID
-	var inEth, haveLast, rng bool
+	state := portListSkip
+
 	for _, tok := range f {
-		switch {
-		case tok == "ethe" || tok == "ethernet":
-			inEth, rng = true, false
-		case tok == "to":
-			rng = inEth && haveLast
-		case inEth && strings.Count(tok, "/") == 2:
-			p, ok := model.ParsePortID(tok)
-			if !ok {
-				inEth = false
+		if tok == "ethe" || tok == "ethernet" {
+			state = portListExpectPort
+			continue
+		}
+		switch state {
+		case portListSkip:
+		case portListExpectPort:
+			if strings.Count(tok, "/") == 2 {
+				if p, ok := model.ParsePortID(tok); ok {
+					out = append(out, p)
+					last, state = p, portListAfterPort
+					continue
+				}
+			}
+			state = portListSkip
+		case portListAfterPort:
+			if tok == "to" {
+				state = portListExpectRangeEnd
 				continue
 			}
-			if rng {
-				out = append(out, expand(last, p)[1:]...)
-			} else {
-				out = append(out, p)
+			if strings.Count(tok, "/") == 2 {
+				if p, ok := model.ParsePortID(tok); ok {
+					out = append(out, p)
+					last = p
+					continue
+				}
 			}
-			last, haveLast, rng = p, true, false
-		default:
-			inEth, rng = false, false
+			state = portListSkip
+		case portListExpectRangeEnd:
+			if strings.Count(tok, "/") == 2 {
+				if p, ok := model.ParsePortID(tok); ok {
+					out = append(out, expand(last, p)[1:]...)
+					last, state = p, portListAfterPort
+					continue
+				}
+			}
+			state = portListSkip
 		}
 	}
 	return out

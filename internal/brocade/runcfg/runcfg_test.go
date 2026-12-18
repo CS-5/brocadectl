@@ -56,7 +56,7 @@ func TestParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := []int{}
+	ids := make([]int, 0, len(cfg.VLANs))
 	for _, v := range cfg.VLANs {
 		ids = append(ids, v.ID)
 	}
@@ -76,7 +76,7 @@ func TestParse(t *testing.T) {
 		t.Errorf("tagged %v", v10.Tagged)
 	}
 	v50 := cfg.VLANs[2]
-	if len(v50.Tagged) != 4 || v50.Tagged[2] != (pid(1, 1, 3)) || v50.Tagged[3] != (pid(1, 2, 1)) {
+	if len(v50.Tagged) != 4 || v50.Tagged[2] != pid(1, 1, 3) || v50.Tagged[3] != pid(1, 2, 1) {
 		t.Errorf("v50 tagged %v", v50.Tagged)
 	}
 	if v99 := cfg.VLANs[3]; v99.Name != "" || len(v99.Untagged) != 0 {
@@ -111,7 +111,7 @@ func (s stubCLI) Exec(context.Context, ...string) (string, error)      { return 
 func (s stubCLI) Configure(context.Context, ...string) (string, error) { return "", nil }
 
 func TestFetch(t *testing.T) {
-	cfg, err := Fetch(context.Background(), stubCLI{fixture})
+	cfg, err := Fetch(t.Context(), stubCLI{fixture})
 	if err != nil || len(cfg.VLANs) != 4 || cfg.Raw != fixture {
 		t.Fatalf("%v %v", cfg, err)
 	}

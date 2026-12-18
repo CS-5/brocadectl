@@ -11,7 +11,7 @@ import (
 func pid(p int) model.PortID { return model.PortID{Unit: 1, Module: 1, Port: p} }
 
 func pids(ps ...int) []model.PortID {
-	var out []model.PortID
+	out := make([]model.PortID, 0, len(ps))
 	for _, p := range ps {
 		out = append(out, pid(p))
 	}
@@ -63,28 +63,61 @@ func TestBulk(t *testing.T) {
 		out  []string
 		err  string
 	}{
-		{"add tagged to access port", model.BulkOp{Kind: model.BulkAddTagged, Targets: pids(33), VLANs: []int{50}},
-			[]string{"vlan 20", "no untagged ethernet 1/1/33", "exit", "vlan 20", "tagged ethernet 1/1/33", "exit", "vlan 50", "tagged ethernet 1/1/33", "exit", "interface ethernet 1/1/33", "dual-mode 20", "exit"}, ""},
+		{
+			"add tagged to access port",
+			model.BulkOp{Kind: model.BulkAddTagged, Targets: pids(33), VLANs: []int{50}},
+			[]string{"vlan 20", "no untagged ethernet 1/1/33", "exit", "vlan 20", "tagged ethernet 1/1/33", "exit", "vlan 50", "tagged ethernet 1/1/33", "exit", "interface ethernet 1/1/33", "dual-mode 20", "exit"},
+			"",
+		},
 		{"add tagged skips native and existing", model.BulkOp{Kind: model.BulkAddTagged, Targets: pids(31), VLANs: []int{10, 50}}, nil, ""},
-		{"dedupe and order", model.BulkOp{Kind: model.BulkAddTagged, Targets: pids(36, 33, 36), VLANs: []int{60, 60}},
+		{
+			"dedupe and order",
+			model.BulkOp{Kind: model.BulkAddTagged, Targets: pids(36, 33, 36), VLANs: []int{60, 60}},
 			[]string{
 				"vlan 20", "no untagged ethernet 1/1/33", "exit", "vlan 20", "tagged ethernet 1/1/33", "exit", "vlan 60", "tagged ethernet 1/1/33", "exit", "interface ethernet 1/1/33", "dual-mode 20", "exit",
-				"vlan 70", "no untagged ethernet 1/1/36", "exit", "vlan 60", "tagged ethernet 1/1/36", "exit", "vlan 70", "tagged ethernet 1/1/36", "exit", "interface ethernet 1/1/36", "dual-mode 70", "exit"}, ""},
-		{"remove tagged", model.BulkOp{Kind: model.BulkRemove, Targets: pids(31), VLANs: []int{50}},
-			[]string{"interface ethernet 1/1/31", "no dual-mode", "exit", "vlan 10", "no tagged ethernet 1/1/31", "exit", "vlan 50", "no tagged ethernet 1/1/31", "exit", "vlan 10", "untagged ethernet 1/1/31", "exit"}, ""},
-		{"remove native becomes default", model.BulkOp{Kind: model.BulkRemove, Targets: pids(33), VLANs: []int{20}},
-			[]string{"vlan 20", "no untagged ethernet 1/1/33", "exit"}, ""},
+				"vlan 70", "no untagged ethernet 1/1/36", "exit", "vlan 60", "tagged ethernet 1/1/36", "exit", "vlan 70", "tagged ethernet 1/1/36", "exit", "interface ethernet 1/1/36", "dual-mode 70", "exit",
+			},
+			"",
+		},
+		{
+			"remove tagged",
+			model.BulkOp{Kind: model.BulkRemove, Targets: pids(31), VLANs: []int{50}},
+			[]string{"interface ethernet 1/1/31", "no dual-mode", "exit", "vlan 10", "no tagged ethernet 1/1/31", "exit", "vlan 50", "no tagged ethernet 1/1/31", "exit", "vlan 10", "untagged ethernet 1/1/31", "exit"},
+			"",
+		},
+		{
+			"remove native becomes default",
+			model.BulkOp{Kind: model.BulkRemove, Targets: pids(33), VLANs: []int{20}},
+			[]string{"vlan 20", "no untagged ethernet 1/1/33", "exit"},
+			"",
+		},
 		{"remove absent", model.BulkOp{Kind: model.BulkRemove, Targets: pids(33), VLANs: []int{99}}, nil, ""},
-		{"set native", model.BulkOp{Kind: model.BulkSetNative, Targets: pids(33), Native: 30},
-			[]string{"vlan 20", "no untagged ethernet 1/1/33", "exit", "vlan 30", "untagged ethernet 1/1/33", "exit"}, ""},
-		{"set native to a tagged VLAN leaves an access port", model.BulkOp{Kind: model.BulkSetNative, Targets: pids(31), Native: 50},
-			[]string{"interface ethernet 1/1/31", "no dual-mode", "exit", "vlan 10", "no tagged ethernet 1/1/31", "exit", "vlan 50", "no tagged ethernet 1/1/31", "exit", "vlan 50", "untagged ethernet 1/1/31", "exit"}, ""},
+		{
+			"set native",
+			model.BulkOp{Kind: model.BulkSetNative, Targets: pids(33), Native: 30},
+			[]string{"vlan 20", "no untagged ethernet 1/1/33", "exit", "vlan 30", "untagged ethernet 1/1/33", "exit"},
+			"",
+		},
+		{
+			"set native to a tagged VLAN leaves an access port",
+			model.BulkOp{Kind: model.BulkSetNative, Targets: pids(31), Native: 50},
+			[]string{"interface ethernet 1/1/31", "no dual-mode", "exit", "vlan 10", "no tagged ethernet 1/1/31", "exit", "vlan 50", "no tagged ethernet 1/1/31", "exit", "vlan 50", "untagged ethernet 1/1/31", "exit"},
+			"",
+		},
 		{"set native 0 clears", model.BulkOp{Kind: model.BulkSetNative, Targets: pids(35), Native: 0}, nil, ""},
-		{"replace", model.BulkOp{Kind: model.BulkReplace, Targets: pids(33), Native: 0, VLANs: []int{10}},
-			[]string{"vlan 20", "no untagged ethernet 1/1/33", "exit", "vlan 10", "tagged ethernet 1/1/33", "exit"}, ""},
+		{
+			"replace",
+			model.BulkOp{Kind: model.BulkReplace, Targets: pids(33), Native: 0, VLANs: []int{10}},
+			[]string{"vlan 20", "no untagged ethernet 1/1/33", "exit", "vlan 10", "tagged ethernet 1/1/33", "exit"},
+			"",
+		},
 		{"replace noop", model.BulkOp{Kind: model.BulkReplace, Targets: pids(31), Native: 10, VLANs: []int{50}}, nil, ""},
-		{"keeps disabled and name", model.BulkOp{Kind: model.BulkSetNative, Targets: pids(34), Native: 20},
-			[]string{"vlan 20", "untagged ethernet 1/1/34", "exit"}, ""},
+		{
+			"keeps disabled and name",
+			model.BulkOp{Kind: model.BulkSetNative, Targets: pids(34), Native: 20},
+			[]string{"vlan 20", "untagged ethernet 1/1/34", "exit"},
+			"",
+		},
 		{"lag member rejected", model.BulkOp{Kind: model.BulkAddTagged, Targets: pids(33, 32), VLANs: []int{50}}, nil, "1/1/32: port is a member of LAG Proxmox"},
 		{"no targets", model.BulkOp{Kind: model.BulkAddTagged, VLANs: []int{50}}, nil, "no ports"},
 		{"no vlans", model.BulkOp{Kind: model.BulkRemove, Targets: pids(33)}, nil, "no VLANs"},
@@ -147,12 +180,24 @@ func TestLAGCreate(t *testing.T) {
 		out  []string
 		err  string
 	}{
-		{"aligns member to primary (hybrid is not needed for access)", model.LAGIntent{Name: "Storage", Dynamic: false, Ports: pids(34, 33), Primary: pid(33)},
-			[]string{"vlan 20", "untagged ethernet 1/1/34", "exit", `lag "Storage" static id 2`, "ports ethernet 1/1/33 ethernet 1/1/34", "primary-port 1/1/33", "deploy", "exit"}, ""},
-		{"default primary and id", model.LAGIntent{Name: "Uplink", Dynamic: true, Ports: pids(42, 41)},
-			[]string{`lag "Uplink" dynamic id 2`, "ports ethernet 1/1/41 ethernet 1/1/42", "primary-port 1/1/41", "deploy", "exit"}, ""},
-		{"explicit id", model.LAGIntent{Name: "U", ID: 9, Ports: pids(41, 42)},
-			[]string{`lag "U" static id 9`, "ports ethernet 1/1/41 ethernet 1/1/42", "primary-port 1/1/41", "deploy", "exit"}, ""},
+		{
+			"aligns member to primary (hybrid is not needed for access)",
+			model.LAGIntent{Name: "Storage", Dynamic: false, Ports: pids(34, 33), Primary: pid(33)},
+			[]string{"vlan 20", "untagged ethernet 1/1/34", "exit", `lag "Storage" static id 2`, "ports ethernet 1/1/33 ethernet 1/1/34", "primary-port 1/1/33", "deploy", "exit"},
+			"",
+		},
+		{
+			"default primary and id",
+			model.LAGIntent{Name: "Uplink", Dynamic: true, Ports: pids(42, 41)},
+			[]string{`lag "Uplink" dynamic id 2`, "ports ethernet 1/1/41 ethernet 1/1/42", "primary-port 1/1/41", "deploy", "exit"},
+			"",
+		},
+		{
+			"explicit id",
+			model.LAGIntent{Name: "U", ID: 9, Ports: pids(41, 42)},
+			[]string{`lag "U" static id 9`, "ports ethernet 1/1/41 ethernet 1/1/42", "primary-port 1/1/41", "deploy", "exit"},
+			"",
+		},
 		{"name clash", model.LAGIntent{Name: "proxmox", Ports: pids(41, 42)}, nil, "already exists"},
 		{"id clash", model.LAGIntent{Name: "X", ID: 1, Ports: pids(41, 42)}, nil, "id 1 is already used"},
 		{"port in lag", model.LAGIntent{Name: "X", Ports: pids(32, 42)}, nil, "port 1/1/32 is already in LAG Proxmox"},
@@ -194,9 +239,14 @@ func TestLAGUpdate(t *testing.T) {
 	}{
 		{"unchanged", in(func(*model.LAGIntent) {}), nil, ""},
 		{"unchanged with defaults", model.LAGIntent{ID: 1, Dynamic: true, Ports: pids(32, 31)}, nil, ""},
-		{"add aligned member", in(func(w *model.LAGIntent) { w.Ports = pids(31, 32, 43) }),
-			[]string{"vlan 10", "tagged ethernet 1/1/43", "exit", "vlan 50", "tagged ethernet 1/1/43", "exit", "interface ethernet 1/1/43", "dual-mode 10", "exit",
-				hdr, "ports ethernet 1/1/43", "exit"}, ""},
+		{
+			"add aligned member", in(func(w *model.LAGIntent) { w.Ports = pids(31, 32, 43) }),
+			[]string{
+				"vlan 10", "tagged ethernet 1/1/43", "exit", "vlan 50", "tagged ethernet 1/1/43", "exit", "interface ethernet 1/1/43", "dual-mode 10", "exit",
+				hdr, "ports ethernet 1/1/43", "exit",
+			},
+			"",
+		},
 
 		{"unknown id", in(func(w *model.LAGIntent) { w.ID = 5 }), nil, "no LAG with id 5"},
 		{"rename", in(func(w *model.LAGIntent) { w.Name = "Other" }), nil, "renaming"},

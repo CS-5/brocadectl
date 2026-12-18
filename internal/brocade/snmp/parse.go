@@ -47,8 +47,10 @@ const (
 	remPortID, remPortDesc, remSysName         = 7, 8, 9
 )
 
-var versionRe = regexp.MustCompile(`Version\s+(\d+\.\d+\.\d+[a-z]{0,2})`)
-var bareVersionRe = regexp.MustCompile(`\b(\d{2}\.\d+\.\d+[a-z]{0,2})`)
+var (
+	versionRe     = regexp.MustCompile(`Version\s+(\d+\.\d+\.\d+[a-z]{0,2})`)
+	bareVersionRe = regexp.MustCompile(`\b(\d{2}\.\d+\.\d+[a-z]{0,2})`)
+)
 
 // ParseVersion extracts the FastIron release from sysDescr, dropping the build suffix:
 // "... IronWare Version 08.0.30uT313 Compiled on ..." gives "08.0.30u".
@@ -261,7 +263,7 @@ func ParseLLDPMgmtIPs(pdus []gosnmp.SnmpPDU) map[string]string {
 		sub, _ := strconv.Atoi(parts[4])
 		n, _ := strconv.Atoi(parts[5])
 		isV4, isV6 := sub == 1 && n == 4, sub == 2 && n == 16
-		if len(parts) != 6+n || !(isV4 || isV6) {
+		if len(parts) != 6+n || (!isV4 && !isV6) {
 			continue
 		}
 		ip := make(net.IP, n)

@@ -2,6 +2,7 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -81,12 +82,12 @@ func Validate(want model.PortIntent) error {
 	return nil
 }
 
-func validText(s string, max int) error {
-	if len(s) > max {
-		return fmt.Errorf("longer than %d characters", max)
+func validText(s string, maxLen int) error {
+	if len(s) > maxLen {
+		return fmt.Errorf("longer than %d characters", maxLen)
 	}
 	if strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f }) {
-		return fmt.Errorf("contains control characters or newlines")
+		return errors.New("contains control characters or newlines")
 	}
 	return nil
 }
@@ -159,14 +160,22 @@ func Port(cfg *model.SwitchConfig, want model.PortIntent, opts Options) ([]strin
 	for _, t := range want.Tagged {
 		des.tagged[t] = true
 	}
-	switch {
-	case opts.DualMode && native != 0 && len(want.Tagged) > 0:
+	switch model.PortModeFor(native, want.Tagged) {
+	case model.PortModeAccess:
 		if native != def {
-			des.tagged[native] = true
+			des.untagged = native
 		}
-		des.dual = native
-	case native != 0 && native != def:
-		des.untagged = native
+	case model.PortModeTrunk:
+		// Tagged-only trunk: no untagged or dual-mode membership.
+	case model.PortModeHybrid:
+		if opts.DualMode {
+			if native != def {
+				des.tagged[native] = true
+			}
+			des.dual = native
+		} else if native != def {
+			des.untagged = native
+		}
 	}
 
 	var cmds []string
@@ -193,9 +202,9 @@ func Port(cfg *model.SwitchConfig, want model.PortIntent, opts Options) ([]strin
 	}
 
 	var iface []string
-	switch {
-	case des.dual == 0 || des.dual == cur.dual:
-	case des.dual == def:
+	switch des.dual {
+	case 0, cur.dual:
+	case def:
 		iface = append(iface, "dual-mode")
 	default:
 		iface = append(iface, fmt.Sprintf("dual-mode %d", des.dual))
@@ -256,7 +265,7 @@ func VLANRename(cfg *model.SwitchConfig, id int, name string, opts Options) ([]s
 	case !validVLAN(id):
 		return nil, fmt.Errorf("VLAN %d out of range 1-4094", id)
 	case name == "":
-		return nil, fmt.Errorf("VLAN name is required")
+		return nil, errors.New("VLAN name is required")
 	case !hasVLAN(cfg, id):
 		return nil, fmt.Errorf("VLAN %d does not exist", id)
 	}

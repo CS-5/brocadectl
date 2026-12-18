@@ -20,7 +20,7 @@
 <a href="/terminal"{{if eq .Nav "terminal"}} class="active"{{end}}>Terminal</a>
 <span class="spacer"></span>
 <button hx-post="/refresh">Refresh</button>
-<button class="warn" hx-post="/save" hx-confirm="Write running-config to startup-config?">Save config</button>
+{{template "savebtn" .SaveState}}
 </nav>
 {{range .Banners}}<div class="banner">{{.}}</div>
 {{end}}<div id="toast" class="toast"></div>
