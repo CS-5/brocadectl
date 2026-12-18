@@ -1,0 +1,2 @@
+{{define "content"}}<div id="lag-preview" class="preview"></div>
+<div id="lag-content" hx-get="/lags" hx-trigger="refreshLags from:body" hx-swap="innerHTML">{{template "lagcontent" .}}</div>{{end}}

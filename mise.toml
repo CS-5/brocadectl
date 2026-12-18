@@ -1,0 +1,18 @@
+[tools]
+go = "1.27.5"
+
+[tasks.build]
+description = "Build the standalone binary into ./bin"
+run = "CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o bin/brocadectl ."
+
+[tasks.test]
+description = "Run unit tests"
+run = "go test ./..."
+
+[tasks.run]
+description = "Run against the fake switch fixture (no network access)"
+run = "BROCADE_FAKE=true AUTH_DISABLED=true go run ."
+
+[tasks.docker]
+description = "Build the Docker image"
+run = "docker build -t brocadectl:dev ."

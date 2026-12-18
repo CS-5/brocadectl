@@ -1,0 +1,47 @@
+{{define "content"}}<div id="bulk-preview" class="preview"></div>
+<div class="scroll"><table>
+<thead><tr><th><input type="checkbox" id="sel-all" aria-label="Select all ports"></th><th>Port</th><th>Description</th><th>Admin</th><th>Oper</th><th>Speed</th><th>Native</th><th>Tagged</th><th>LLDP neighbor</th><th>MACs</th><th>Rx</th><th>Tx</th><th>Err in/out</th><th></th></tr></thead>
+<tbody id="port-body" hx-get="/ports" hx-trigger="refreshPorts from:body" hx-swap="innerHTML">{{template "portrows" .}}</tbody>
+</table></div>
+<form id="bulk" class="bulkbar" hidden hx-post="/bulk/preview" hx-target="#bulk-preview">
+<strong class="count"></strong>
+<label>Operation <select name="kind">
+<option value="add-tagged">Add tagged VLAN(s)</option>
+<option value="remove">Remove VLAN(s)</option>
+<option value="set-native">Set native VLAN</option>
+<option value="replace">Replace membership</option>
+</select></label>
+<label data-kinds="set-native replace" hidden>Native <select name="native">
+<option value="0">(none)</option>
+{{range .VLANs}}<option value="{{.ID}}">{{.ID}} {{.Name}}</option>
+{{end}}</select></label>
+<fieldset data-kinds="add-tagged remove replace"><legend>VLANs</legend>
+{{range .VLANs}}<label class="check"><input type="checkbox" name="vlan" value="{{.ID}}"> {{.ID}} {{.Name}}</label>
+{{end}}</fieldset>
+<button type="submit">Preview</button>
+</form>
+<script>
+(function () {
+  var f = document.getElementById('bulk'), all = document.getElementById('sel-all');
+  function sync() {
+    var boxes = Array.prototype.slice.call(document.querySelectorAll('input.sel'));
+    var n = boxes.filter(function (b) { return b.checked; }).length;
+    f.hidden = n === 0;
+    f.querySelector('.count').textContent = n + ' selected';
+    all.checked = n > 0 && n === boxes.length;
+    all.indeterminate = n > 0 && n < boxes.length;
+    var kind = f.elements.kind.value;
+    f.querySelectorAll('[data-kinds]').forEach(function (e) {
+      e.hidden = e.dataset.kinds.split(' ').indexOf(kind) < 0;
+    });
+  }
+  document.addEventListener('change', function (e) {
+    if (e.target === all) {
+      document.querySelectorAll('input.sel').forEach(function (b) { b.checked = all.checked; });
+    }
+    sync();
+  });
+  document.body.addEventListener('htmx:afterSettle', sync);
+  sync();
+})();
+</script>{{end}}

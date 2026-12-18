@@ -1,0 +1,8 @@
+{{define "content"}}
+<p class="banner">Config-mode commands change the live switch immediately. Nothing is saved to startup-config until you use Save config.</p>
+<form hx-post="/cli" hx-target="#cli-result" hx-swap="outerHTML">
+<textarea name="commands" rows="8" placeholder="one command per line" spellcheck="false" required></textarea>
+<label class="check"><input type="checkbox" name="config" value="on"> Config mode (configure terminal ... end)</label>
+<button type="submit">Run</button>
+</form>
+{{template "cliresult" .}}{{end}}

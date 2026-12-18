@@ -1,0 +1,5 @@
+{{define "content"}}<div class="scroll"><table>
+<thead><tr><th>Local port</th><th>System name</th><th>Remote port</th><th>Port description</th><th>Chassis ID</th><th>Mgmt IP</th></tr></thead>
+<tbody>{{range .}}<tr><td>{{.LocalPort}}</td><td>{{.SysName}}</td><td>{{.PortID}}</td><td>{{.PortDescr}}</td><td>{{.ChassisID}}</td><td>{{.MgmtIP}}</td></tr>
+{{else}}<tr><td colspan="6" class="muted">No neighbors.</td></tr>{{end}}</tbody>
+</table></div>{{end}}

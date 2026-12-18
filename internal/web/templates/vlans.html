@@ -1,0 +1,12 @@
+{{define "content"}}
+<form class="inline create" hx-post="/vlans/preview" hx-target="#vlan-preview">
+<input type="hidden" name="action" value="create">
+<label>ID <input name="id" type="number" min="1" max="4094" required></label>
+<label>Name <input name="name" maxlength="32" required></label>
+<button>Create VLAN</button>
+</form>
+<div id="vlan-preview" class="preview"></div>
+<div class="scroll"><table>
+<thead><tr><th>ID</th><th>Name</th><th>Untagged ports</th><th>Tagged ports</th><th></th></tr></thead>
+<tbody id="vlan-body" hx-get="/vlans" hx-trigger="refreshVlans from:body" hx-swap="innerHTML">{{template "vlanrows" .}}</tbody>
+</table></div>{{end}}

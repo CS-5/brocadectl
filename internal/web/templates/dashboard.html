@@ -1,0 +1,1 @@
+{{define "content"}}<div id="status" hx-get="/status" hx-trigger="every 10s" hx-swap="innerHTML">{{template "status" .}}</div>{{end}}

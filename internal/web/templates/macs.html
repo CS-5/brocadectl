@@ -1,0 +1,10 @@
+{{define "content"}}
+<form class="inline filters" onsubmit="return false">
+<label>MAC <input name="mac" value="{{.Filter.MAC}}" placeholder="substring" autocomplete="off" hx-get="/macs" hx-trigger="keyup changed delay:300ms" hx-target="#mac-body" hx-include="closest form"></label>
+<label>VLAN <input name="vlan" value="{{.Filter.VLAN}}" inputmode="numeric" size="6" autocomplete="off" hx-get="/macs" hx-trigger="keyup changed delay:300ms" hx-target="#mac-body" hx-include="closest form"></label>
+<label>Port <input name="port" value="{{.Filter.Port}}" placeholder="1/1/5" size="8" autocomplete="off" hx-get="/macs" hx-trigger="keyup changed delay:300ms" hx-target="#mac-body" hx-include="closest form"></label>
+</form>
+<div class="scroll"><table>
+<thead><tr><th>MAC</th><th>VLAN</th><th>Port</th></tr></thead>
+<tbody id="mac-body">{{template "macrows" .}}</tbody>
+</table></div>{{end}}

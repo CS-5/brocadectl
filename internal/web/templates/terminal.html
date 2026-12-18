@@ -1,0 +1,64 @@
+{{define "content"}}{{if .}}
+<p class="banner">Live switch session. Commands run on the real switch immediately; nothing is saved to startup-config until you run <code>write memory</code> or use Save config.</p>
+<link rel="stylesheet" href="/static/xterm/xterm.css">
+<style>
+#term{height:70vh;padding:.5rem;border:1px solid var(--line);border-radius:4px;background:#14171a}
+@media(prefers-color-scheme:light){#term{background:#fff}}
+#term-status{display:none;margin:.5rem 0}
+#term-status.show{display:block}
+</style>
+<div id="term"></div>
+<div id="term-status"><span class="err">Disconnected.</span> <button type="button" id="term-reconnect">Reconnect</button></div>
+<script src="/static/xterm/xterm.js"></script>
+<script src="/static/xterm/addon-fit.js"></script>
+<script>
+(() => {
+  const dark = matchMedia('(prefers-color-scheme: dark)');
+  const themes = {
+    dark: {background: '#14171a', foreground: '#e3e6ea', cursor: '#e3e6ea', selectionBackground: '#3b4654'},
+    light: {background: '#ffffff', foreground: '#1c2024', cursor: '#1c2024', selectionBackground: '#bcd4f6'},
+  };
+  const pick = () => themes[dark.matches ? 'dark' : 'light'];
+  const term = new Terminal({
+    cursorBlink: true, fontSize: 14, scrollback: 5000,
+    fontFamily: 'ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace', theme: pick(),
+  });
+  dark.addEventListener('change', () => { term.options.theme = pick(); });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(document.getElementById('term'));
+  fit.fit();
+
+  const status = document.getElementById('term-status');
+  const enc = new TextEncoder();
+  let ws;
+
+  const sendSize = () => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({type: 'resize', cols: term.cols, rows: term.rows}));
+    }
+  };
+
+  function connect() {
+    status.classList.remove('show');
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/terminal/ws`);
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => { sendSize(); term.focus(); };
+    ws.onmessage = e => { if (typeof e.data !== 'string') term.write(new Uint8Array(e.data)); };
+    ws.onclose = () => {
+      term.write('\r\n\x1b[31m[disconnected]\x1b[0m\r\n');
+      status.classList.add('show');
+    };
+  }
+
+  term.onData(d => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(enc.encode(d)); });
+  term.onResize(sendSize);
+  let timer;
+  addEventListener('resize', () => { clearTimeout(timer); timer = setTimeout(() => fit.fit(), 150); });
+  document.getElementById('term-reconnect').onclick = () => { term.reset(); connect(); };
+  connect();
+})();
+</script>
+{{else}}
+<p>The terminal is unavailable: this server was started without an SSH session provider.</p>
+{{end}}{{end}}
