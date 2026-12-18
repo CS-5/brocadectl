@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional explicit CalVer tag (YYYY.MM.NN); leave blank to auto-increment for the current UTC month
+        required: false
+        type: string
+        default: ""
+  push:
+    tags:
+      - "[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Test, build, and release
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Determine release version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            tag="${REF_NAME}"
+            if [[ ! "${tag}" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]]; then
+              echo "::error::Tag '${tag}' does not match YYYY.MM.NN" >&2
+              exit 1
+            fi
+          elif [[ -n "${INPUT_VERSION}" ]]; then
+            if [[ ! "${INPUT_VERSION}" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]]; then
+              echo "::error::Input version '${INPUT_VERSION}' does not match YYYY.MM.NN" >&2
+              exit 1
+            fi
+            if git rev-parse --verify --quiet "refs/tags/${INPUT_VERSION}" >/dev/null; then
+              echo "::error::Tag '${INPUT_VERSION}' already exists" >&2
+              exit 1
+            fi
+            tag="${INPUT_VERSION}"
+          else
+            ym="$(date -u +'%Y.%m')"
+            max=0
+            while IFS= read -r existing; do
+              suffix="${existing#"${ym}."}"
+              if [[ "${suffix}" =~ ^[0-9]{2}$ ]]; then
+                num=$((10#${suffix}))
+                if (( num > max )); then
+                  max=${num}
+                fi
+              fi
+            done < <(git tag -l "${ym}.*")
+            next=$((max + 1))
+            if (( next > 99 )); then
+              echo "::error::Exceeded 99 releases for ${ym}" >&2
+              exit 1
+            fi
+            printf -v tag '%s.%02d' "${ym}" "${next}"
+          fi
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "Release version: ${tag}"
+
+      - name: Run tests
+        run: go test ./...
+
+      - name: Build release artifacts
+        run: |
+          mkdir -p dist
+          targets=(
+            "linux amd64"
+            "linux arm64"
+            "linux arm 7"
+            "darwin arm64"
+          )
+          for target in "${targets[@]}"; do
+            read -r goos goarch goarm <<< "${target}"
+            suffix="${goos}-${goarch}"
+            if [[ -n "${goarm:-}" ]]; then
+              suffix="${goos}-${goarch}v${goarm}"
+            fi
+            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" GOARM="${goarm:-}" \
+              go build -trimpath -ldflags="-s -w" -o "dist/brocadectl-${suffix}" .
+          done
+          cp brocadectl.service dist/brocadectl.service
+          (cd dist && sha256sum brocadectl-* brocadectl.service > checksums.txt)
+
+      - name: Create and push tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            tag -a "${TAG}" -m "Release ${TAG}"
+          git push origin "refs/tags/${TAG}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh release create "${TAG}" \
+            --title "${TAG}" \
+            --generate-notes \
+            --verify-tag \
+            dist/brocadectl-* \
+            dist/brocadectl.service \
+            dist/checksums.txt

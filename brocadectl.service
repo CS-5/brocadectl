@@ -1,0 +1,42 @@
+[Unit]
+Description=brocadectl — Brocade ICX switch web UI and UniFi inform reporter
+Documentation=https://github.com/CS-5/brocadectl
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/brocadectl
+Environment=INFORM_STATE_DIR=/var/lib/brocadectl
+EnvironmentFile=/etc/brocadectl/brocadectl.env
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=10s
+
+# Isolated unprivileged service user and persistent state dir (/var/lib/brocadectl).
+# systemd reads EnvironmentFile as root before dropping privileges, so brocadectl.env
+# can stay root-owned with mode 0600.
+DynamicUser=yes
+StateDirectory=brocadectl
+StateDirectoryMode=0700
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# To bind privileged ports (e.g. LISTEN_ADDR=:80), set both lines below to CAP_NET_BIND_SERVICE.
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,140 +1,119 @@
 # brocadectl
 
-A web UI for the Brocade ICX6450 core switch, written in Go and htmx. It's a single static binary with no JS build step. It can also report the switch to a UniFi Network controller as an adopted UniFi switch (the "inform" protocol), so UniFi's topology shows the downstream UniFi switches under the Brocade instead of the gateway.
+A web UI for Brocade ICX switches, written in Go and htmx as a single static binary. It reads switch state over SNMP, previews FastIron CLI changes over SSH before applying them, includes an optional browser terminal, and can optionally report the switch to a UniFi Network controller over inform.
 
-- **Reads** use SNMP: ports, counters, LLDP neighbors and the MAC table, polled every `POLL_INTERVAL`.
-- **VLAN membership and port config** come from `show running-config` over SSH, re-read every `CONFIG_REFRESH` and after each change.
-- **Writes** use the SSH CLI. Each port and VLAN edit is described per port, Cisco-style (native and tagged VLANs). The app converts it into FastIron's VLAN-first commands, shows them, and runs them only after you click Apply. Changes stay in the running-config until you press **Save config**, which runs `write memory`.
-- **Ports:** edit one port, or select several ports and LAG primaries for a bulk change: add tagged VLANs, remove VLANs, set the native VLAN, or replace the membership outright. A port tagged in VLANs with no untagged VLAN shows native "none" (a trunk).
-- **Dual-mode:** FastIron before 08.0.80 (the ICX6450 tops out at 08.0.30) can't make a port untagged in one VLAN and tagged in others. Such a port is tagged in all of them plus `dual-mode <native>`, and the planner emits that form automatically, based on the version read over SNMP.
-- **LAGs:** create, add or remove members, and delete, using 08.0.x `lag "name" static|dynamic id N` syntax. A deployed LAG is configured through its primary port, which FastIron copies to the other members. New members are first aligned to the primary's VLANs.
-- **Rejected commands:** if the switch rejects a command, the batch stops, config mode is exited, and the error and output are shown. The running-config is re-read after every write, CLI run and terminal session, so later plans start from what's really on the switch.
-- **The CLI page** runs batches of exec or config-mode commands. Secrets (password/community/secret/key arguments) are masked in its history and are never logged.
-- **The Terminal page** is a live SSH session in the browser (xterm.js over a WebSocket), with FastIron's own `?` help and tab completion. At most 2 sessions run at once.
-
-## Setup
-
-### 1. Try it without a switch
-
-You need [mise](https://mise.jdx.dev) (it installs the pinned Go toolchain) or Go 1.27+.
+## Quick Install (Linux / systemd)
 
 ```sh
-git clone https://github.com/CS-5/brocadectl.git
-cd brocadectl
-mise trust && mise install
-mise run run      # built-in fake switch, no login: http://localhost:8080
+curl -fsSL https://raw.githubusercontent.com/CS-5/brocadectl/main/install.sh | sudo bash
 ```
 
-### 2. Prepare the switch
+This downloads the matching prebuilt Linux release binary (`amd64`, `arm64`, or `armv7`), prompts for your switch credentials and writes `/etc/brocadectl/brocadectl.env`, and installs and starts the `brocadectl` systemd service. A prebuilt macOS (`arm64`) binary is also published on [Releases](https://github.com/CS-5/brocadectl/releases).
 
-On the ICX, enable read-only SNMP, LLDP and SSH, then `write memory`:
+Follow logs with:
 
+```sh
+journalctl -u brocadectl -f
 ```
+
+## Switch Setup
+
+On the ICX switch, enable read-only SNMP, LLDP, and SSH, then save with `write memory`:
+
+```text
 snmp-server community <ro-community> ro
 lldp run
 crypto key generate rsa modulus 2048
 username <user> privilege 0 password <password>
 aaa authentication login default local
 ip ssh authentication-retries 3
+write memory
 ```
 
-### 3. Configure
+## Other Ways to Run
 
-Create `brocadectl.env` (`*.env` is gitignored):
+### Try without a switch
+
+Requires [mise](https://mise.jdx.dev) (installs the pinned Go toolchain) or Go 1.27+:
 
 ```sh
-AUTH_PASSWORD=<web UI password>
-BROCADE_HOST=192.168.1.2
-BROCADE_SNMP_COMMUNITY=<ro-community>
-BROCADE_SSH_USER=<user>
-BROCADE_SSH_PASSWORD=<password>
-# BROCADE_ENABLE_PASSWORD=<only if enable prompts for one>
-# BROCADE_SSH_HOST_KEY=<pin it: the key is logged on first connect>
-
-# Optional: show the switch in UniFi
-# INFORM_ENABLED=true
-# INFORM_URL=http://192.168.1.1:8080/inform
-# INFORM_UPLINK_PORT=1/1/1
+mise trust && mise install
+mise run run
 ```
 
-See [Environment](#environment) for every setting.
+This starts a built-in fake switch with no login at `http://localhost:8080`.
 
-### 4. Run
+### Docker
 
-Standalone:
-
-```sh
-mise run build
-set -a; . ./brocadectl.env; set +a
-./bin/brocadectl
-```
-
-Or with Docker:
+Create `brocadectl.env` (see [Configuration](#configuration)), build the image, and mount `/data` so UniFi inform state persists across restarts:
 
 ```sh
 mise run docker
-docker run -d --name brocadectl --restart unless-stopped -p 8080:8080 \
-  -v brocadectl-data:/data --env-file brocadectl.env brocadectl:dev
+docker run -d --name brocadectl --restart unless-stopped \
+  -p 8080:8080 \
+  -v brocadectl-data:/data \
+  --env-file brocadectl.env \
+  brocadectl:dev
 ```
 
-Open http://localhost:8080 and log in as `admin` with `AUTH_PASSWORD`.
+### From source / standalone
 
-`/data` (or `./data` standalone) holds the inform state, which includes the authkey the controller issued. Keep it on a volume. If you lose it, you have to forget and re-adopt the device in UniFi.
-
-### 5. Adopt in UniFi (optional)
-
-With `INFORM_ENABLED=true`, the switch appears as *pending* in UniFi Network. Click Adopt. No SSH is involved.
-
-### Development
+Create `brocadectl.env` (`*.env` is gitignored), trust it, and run:
 
 ```sh
-mise run test     # unit tests
-mise run build    # ./bin/brocadectl, static binary
-mise run docker   # brocadectl:dev image
+mise trust brocadectl.env   # re-run after editing the file
+mise run start              # builds ./bin/brocadectl and runs it with brocadectl.env
 ```
 
-## Environment
+## Configuration
 
-| Variable | Default | |
-|---|---|---|
-| `LISTEN_ADDR` | `:8080` | |
-| `AUTH_USER` / `AUTH_PASSWORD` | `admin` / — | HTTP basic auth; the password is required unless `AUTH_DISABLED=true` |
-| `BROCADE_FAKE` | `false` | Use built-in fixtures instead of a switch |
-| `BROCADE_HOST` | — | Switch management address |
-| `BROCADE_SNMP_COMMUNITY` | — | SNMP v2c read community |
-| `BROCADE_SNMPV3_USER`, `_AUTH` (SHA/MD5), `_AUTH_KEY`, `_PRIV` (AES/DES), `_PRIV_KEY` | — | SNMPv3 (authPriv) instead of v2c |
-| `BROCADE_SSH_USER` / `BROCADE_SSH_PASSWORD` | — | CLI login |
-| `BROCADE_ENABLE_PASSWORD` | — | Only if `enable` prompts for one |
-| `BROCADE_SSH_HOST_KEY` | — | Pin the host key (`ssh-rsa AAAA...`). When unset, any key is accepted, and the key seen on first connection is logged so you can pin it |
-| `BROCADE_DEFAULT_VLAN` | `1` | |
-| `POLL_INTERVAL` / `CONFIG_REFRESH` | `30s` / `5m` | |
-| `INFORM_ENABLED` | `false` | When false, no inform traffic is sent and no reporter runs |
-| `INFORM_URL` | — | e.g. `http://192.168.1.1:8080/inform` |
-| `INFORM_UPLINK_PORT` | — | Brocade port facing the gateway, e.g. `1/1/1` |
-| `INFORM_IP` | resolved from `BROCADE_HOST` | Management IP reported to the controller |
-| `INFORM_MAC` | LLDP chassis MAC | Override the reported device MAC |
-| `INFORM_MODEL` | `US24`/`US48` by port count | |
-| `INFORM_STATE_DIR` | `./data` (`/data` in Docker) | |
+Settings are read from environment variables (ordered from required to optional):
 
-## LLDP
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `AUTH_PASSWORD` | — | Required unless `AUTH_DISABLED=true` |
+| `BROCADE_HOST` | — | Switch IP or hostname; required unless `BROCADE_FAKE=true` |
+| `BROCADE_SNMP_COMMUNITY` | — | SNMPv2c read community; required unless using SNMPv3 or fake mode |
+| `BROCADE_SNMPV3_USER` | — | SNMPv3 (authPriv) username; overrides v2c when set |
+| `BROCADE_SNMPV3_AUTH` | `SHA` | SNMPv3 auth protocol (`SHA` or `MD5`) |
+| `BROCADE_SNMPV3_AUTH_KEY` | — | SNMPv3 auth passphrase |
+| `BROCADE_SNMPV3_PRIV` | `AES` | SNMPv3 privacy protocol (`AES` or `DES`) |
+| `BROCADE_SNMPV3_PRIV_KEY` | — | SNMPv3 privacy passphrase |
+| `BROCADE_SNMP_PORT` | `161` | Switch SNMP port |
+| `BROCADE_SSH_USER` | — | Switch SSH username |
+| `BROCADE_SSH_PASSWORD` | — | Switch SSH password |
+| `BROCADE_SSH_PORT` | `22` | Switch SSH port |
+| `BROCADE_ENABLE_PASSWORD` | — | Only needed if `enable` prompts for a password |
+| `BROCADE_SSH_HOST_KEY` | — | Optional host key pin (e.g. `ssh-rsa AAAA...`); accepts any key and logs it if unset |
+| `BROCADE_DEFAULT_VLAN` | `1` | Switch default VLAN ID |
+| `BROCADE_FAKE` | `false` | Use built-in fake switch fixtures instead of a real switch |
+| `LISTEN_ADDR` | `:8080` | HTTP listen address |
+| `AUTH_USER` | `admin` | HTTP Basic Auth username |
+| `AUTH_DISABLED` | `false` | Disable HTTP Basic Auth |
+| `POLL_INTERVAL` | `30s` | SNMP polling interval |
+| `CONFIG_REFRESH` | `5m` | How often `show running-config` is re-read over SSH |
+| `INFORM_ENABLED` | `false` | Enable UniFi Network inform reporting |
+| `INFORM_URL` | — | Required `http(s)` URL when `INFORM_ENABLED=true` (e.g. `http://192.168.1.1:8080/inform`) |
+| `INFORM_STATE_DIR` | `./data` | Inform state directory (`/var/lib/brocadectl` in systemd, `/data` in Docker) |
+| `INFORM_MODEL` | auto | UniFi model code (picked from port count when empty, e.g. `US24`/`US48`) |
+| `INFORM_UPLINK_PORT` | — | FastIron port facing the gateway (e.g. `1/1/1`) |
+| `INFORM_MAC` | SNMP MAC | Override the reported chassis MAC address |
+| `INFORM_IP` | from `BROCADE_HOST` | Override the reported management IP address |
 
-LLDP has to actually run on the Brocade (`lldp run`). Otherwise it floods LLDP frames between the UniFi switches and the topology flaps.
+## UniFi Inform (optional)
 
-## Inform behaviour
+- With `INFORM_ENABLED=true` and `INFORM_URL` set, the switch appears as *pending* in UniFi Network — click **Adopt** to pair it (no SSH required).
+- Adoption state (including the controller authkey) is stored in `/var/lib/brocadectl` under systemd, `/data` in Docker, or `./data` standalone; keep this directory persistent or you will need to forget and re-adopt in UniFi.
+- `lldp run` must be enabled on the Brocade so it processes LLDP instead of flooding frames between downstream UniFi switches.
+- UniFi config pushes, reboots, and firmware upgrades are ignored — manage the switch through `brocadectl`.
 
-- **Adoption.** The device first appears as *pending* in UniFi. Adoption is a manual click in the controller, and no SSH is involved. The controller then issues an authkey, which is stored in `INFORM_STATE_DIR`. "Forget" in UniFi clears it.
-- **Port numbering.** Ports are numbered 1..N in FastIron order: 1/1/1–48 become 1–48, and 1/2/1–4 become 49–52.
-- **What is reported.** The LLDP table, port state and counters, and the MAC table. Ports that face an LLDP neighbor report only that neighbor's MAC, and the uplink port reports none. This keeps clients of downstream switches from being shown on the Brocade.
-- **Ignored controller requests.** Firmware upgrades, reboots and config pushes from the controller don't map onto FastIron and are ignored. Configure the Brocade here, not in UniFi.
-- **Testing.** Verified against UniFi Network 10.6.109 in a local sandbox: adoption, rename, restart persistence, and a downstream UniFi switch placed under the Brocade via LLDP. UniFi Network 11.x has not been tested.
+## Development
 
-## Not yet verified on a real ICX6450
-
-All switch access has been exercised against the built-in fake switch only:
-
-- **SNMP:** whether FastIron populates Q-BRIDGE `dot1qTpFdbPort` (falls back to `dot1dTpFdbPort`), and whether LLDP local port numbers equal ifIndex.
-- **SSH:** login, `enable`, `skip-page-display` and prompt handling on 08.0.30.
-- **LAG syntax:** re-entering an existing LAG with the full `lag ...` line, `no deploy`, `no lag "<name>" <type> id <n>`, the id range 1–256, and the 2-port minimum.
-- **Dual-mode ordering:** tag first, then `dual-mode`; a bare `dual-mode` for the default VLAN.
-
-Every change is previewed before it's applied, so read the commands the first few times.
+```sh
+mise run test           # run unit tests
+mise run check          # run hk checks on changed files
+mise run fix            # apply automatic hk fixes to changed files
+mise run verify         # run hk checks since base branch plus unit tests
+mise run build          # build static binary at ./bin/brocadectl
+mise run hooks:install  # install git hooks via hk
+```
