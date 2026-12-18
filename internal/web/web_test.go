@@ -18,6 +18,7 @@ import (
 	"github.com/CS-5/brocadectl/internal/inform"
 	"github.com/CS-5/brocadectl/internal/model"
 	"github.com/CS-5/brocadectl/internal/store"
+	"github.com/CS-5/brocadectl/internal/update"
 )
 
 type stubCollector struct{ snap *model.Snapshot }
@@ -750,4 +751,83 @@ func TestUndeployedLAGSecondaryPortEditable(t *testing.T) {
 	if w := do(h, "GET", "/ports/1-1-6/edit", nil, nil); w.Code != http.StatusOK {
 		t.Fatalf("undeployed LAG secondary edit returned %d, want 200", w.Code)
 	}
+}
+
+func TestVersionAndUpdateIndicator(t *testing.T) {
+	t.Run("available", func(t *testing.T) {
+		const releaseURL = "https://github.com/CS-5/brocadectl/releases/tag/2026.12.02"
+		h, _ := newTestServer(t, func(d *Deps) {
+			d.Version = "2026.12.01"
+			d.Update = func() update.Status {
+				return update.Status{
+					State:          update.StateAvailable,
+					CurrentVersion: "2026.12.01",
+					LatestVersion:  "2026.12.02",
+					ReleaseURL:     releaseURL,
+				}
+			}
+		})
+		b := do(h, "GET", "/", nil, nil).Body.String()
+		for _, want := range []string{
+			`<a class="badge update" href="` + releaseURL + `" target="_blank" rel="noopener" title="Run: sudo brocadectl update">Update 2026.12.02</a>`,
+			"<dt>Version</dt><dd>2026.12.01</dd>",
+			"2026.12.02 available",
+			"sudo brocadectl update",
+		} {
+			if !strings.Contains(b, want) {
+				t.Errorf("dashboard missing %q:\n%s", want, b)
+			}
+		}
+		if ports := do(h, "GET", "/ports", nil, nil).Body.String(); !strings.Contains(ports, "Update 2026.12.02") {
+			t.Errorf("nav update badge missing on /ports:\n%s", ports)
+		}
+	})
+
+	t.Run("up-to-date", func(t *testing.T) {
+		h, _ := newTestServer(t, func(d *Deps) {
+			d.Version = "2026.12.01"
+			d.Update = func() update.Status {
+				return update.Status{
+					State:          update.StateUpToDate,
+					CurrentVersion: "2026.12.01",
+					LatestVersion:  "2026.12.01",
+				}
+			}
+		})
+		b := do(h, "GET", "/", nil, nil).Body.String()
+		if strings.Contains(b, "badge update") {
+			t.Errorf("up-to-date must not render nav update badge:\n%s", b)
+		}
+		for _, want := range []string{"<dt>Version</dt><dd>2026.12.01</dd>", "Up to date"} {
+			if !strings.Contains(b, want) {
+				t.Errorf("dashboard missing %q:\n%s", want, b)
+			}
+		}
+	})
+
+	t.Run("idle and error", func(t *testing.T) {
+		h, _ := newTestServer(t, func(d *Deps) {
+			d.Version = "2026.12.01"
+			d.Update = func() update.Status { return update.Status{State: update.StateIdle} }
+		})
+		if b := do(h, "GET", "/status", nil, nil).Body.String(); !strings.Contains(b, "Checking…") {
+			t.Errorf("idle status missing Checking…:\n%s", b)
+		}
+
+		h, _ = newTestServer(t, func(d *Deps) {
+			d.Version = "2026.12.01"
+			d.Update = func() update.Status { return update.Status{State: update.StateError, LastError: "network down"} }
+		})
+		if b := do(h, "GET", "/status", nil, nil).Body.String(); !strings.Contains(b, `title="network down">Check failed</span>`) {
+			t.Errorf("error status missing Check failed with title:\n%s", b)
+		}
+	})
+
+	t.Run("empty version and nil update", func(t *testing.T) {
+		h, _ := newTestServer(t, nil)
+		b := do(h, "GET", "/", nil, nil).Body.String()
+		if strings.Contains(b, "badge update") || strings.Contains(b, "<h2>brocadectl</h2>") {
+			t.Errorf("empty version and nil update should omit badge and card:\n%s", b)
+		}
+	})
 }

@@ -112,6 +112,7 @@ linters:
             - "**/internal/config/**"
             - "**/internal/inform/**"
             - "**/internal/store/**"
+            - "**/internal/update/**"
           deny:
             - pkg: github.com/CS-5/brocadectl/internal/web
               desc: domain packages must not depend on internal/web

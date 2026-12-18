@@ -5,12 +5,14 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -24,12 +26,30 @@ import (
 	"github.com/CS-5/brocadectl/internal/inform"
 	"github.com/CS-5/brocadectl/internal/model"
 	"github.com/CS-5/brocadectl/internal/store"
+	"github.com/CS-5/brocadectl/internal/update"
 	"github.com/CS-5/brocadectl/internal/web"
 )
 
+var (
+	version      = "dev"
+	releaseAsset = ""
+)
+
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		os.Exit(healthcheck())
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			os.Exit(healthcheck())
+		case "version", "-version", "--version":
+			_, _ = fmt.Fprintf(os.Stdout, "brocadectl %s\n", version)
+			return
+		case "update":
+			if err := runUpdate(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
 	}
 	if err := run(); err != nil {
 		slog.Error("fatal", "err", err)
@@ -77,11 +97,20 @@ func run() error {
 		slog.Info("inform disabled (set INFORM_ENABLED=true to report to a UniFi controller)")
 	}
 
+	var updateStatus func() update.Status
+	if !cfg.UpdateCheckDisabled && !cfg.Fake && version != "dev" {
+		checker := update.NewChecker(&update.Client{UserAgent: "brocadectl/" + version}, version, update.DefaultInterval)
+		updateStatus = checker.Status
+		go checker.Run(ctx)
+	}
+
 	handler := web.New(web.Deps{
 		Store:        st,
 		CLI:          cli,
 		Terminal:     terminal,
 		Inform:       informStatus,
+		Update:       updateStatus,
+		Version:      version,
 		DefaultVLAN:  cfg.DefaultVLAN,
 		AuthUser:     cfg.AuthUser,
 		AuthPassword: cfg.AuthPassword,
@@ -152,6 +181,70 @@ func resolveIP(ctx context.Context, host string) string {
 		}
 	}
 	return ""
+}
+
+func runUpdate(args []string) error {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	checkOnly := fs.Bool("check", false, "check for a newer release without installing")
+	targetVer := fs.String("version", "", "install a specific release tag instead of latest")
+	noRestart := fs.Bool("no-restart", false, "replace the binary without restarting the systemd service")
+	repo := fs.String("repo", update.DefaultRepo, "override GitHub repository")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+
+	asset, err := update.AssetName(releaseAsset, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return err
+	}
+
+	var unitPath string
+	if runtime.GOOS == "linux" {
+		unitPath = update.DefaultUnitPath
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+
+	client := &update.Client{
+		Repo:      *repo,
+		UserAgent: "brocadectl/" + version,
+	}
+	res, err := client.Apply(ctx, update.ApplyOptions{
+		CurrentVersion: version,
+		TargetVersion:  *targetVer,
+		Asset:          asset,
+		UnitPath:       unitPath,
+		CheckOnly:      *checkOnly,
+		NoRestart:      *noRestart,
+	})
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case res.AlreadyCurrent:
+		_, _ = fmt.Fprintf(os.Stdout, "brocadectl %s is already up to date.\n", res.CurrentVersion)
+	case *checkOnly && res.UpdateAvailable:
+		_, _ = fmt.Fprintf(os.Stdout, "Update available: %s -> %s (%s)\nRun 'sudo brocadectl update' to install.\n", res.CurrentVersion, res.LatestVersion, res.ReleaseURL)
+	case res.Updated:
+		_, _ = fmt.Fprintf(os.Stdout, "Updated brocadectl: %s -> %s\n", res.CurrentVersion, res.LatestVersion)
+		if res.UnitUpdated {
+			_, _ = fmt.Fprintln(os.Stdout, "Updated systemd unit file.")
+		}
+		if res.Restarted {
+			_, _ = fmt.Fprintln(os.Stdout, "Restarted brocadectl service.")
+		}
+	}
+	return nil
 }
 
 func healthcheck() int {

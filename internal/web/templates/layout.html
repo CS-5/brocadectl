@@ -19,7 +19,8 @@
 <a href="/cli"{{if eq .Nav "cli"}} class="active"{{end}}>CLI</a>
 <a href="/terminal"{{if eq .Nav "terminal"}} class="active"{{end}}>Terminal</a>
 <span class="spacer"></span>
-<button hx-post="/refresh">Refresh</button>
+{{if and .Update (eq .Update.State "available")}}<a class="badge update" href="{{.Update.ReleaseURL}}" target="_blank" rel="noopener" title="Run: sudo brocadectl update">Update {{.Update.LatestVersion}}</a>
+{{end}}<button hx-post="/refresh">Refresh</button>
 {{template "savebtn" .SaveState}}
 </nav>
 {{range .Banners}}<div class="banner">{{.}}</div>

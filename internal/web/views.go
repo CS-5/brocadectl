@@ -12,6 +12,7 @@ import (
 	"github.com/CS-5/brocadectl/internal/inform"
 	"github.com/CS-5/brocadectl/internal/model"
 	"github.com/CS-5/brocadectl/internal/store"
+	"github.com/CS-5/brocadectl/internal/update"
 )
 
 var funcs = template.FuncMap{
@@ -110,11 +111,13 @@ type dash struct {
 	VLANs, LAGs         int
 	Neighbors, MACs     int
 	Inform              *inform.Status
+	Version             string
+	Update              *update.Status
 }
 
 func (s *server) dashData() dash {
 	snap, cfg := s.state()
-	d := dash{Snap: snap, Store: s.Store.Status()}
+	d := dash{Snap: snap, Store: s.Store.Status(), Version: s.Version, Update: s.updateStatus()}
 	if snap != nil {
 		d.PortsTotal, d.Neighbors, d.MACs = len(snap.Ports), len(snap.LLDP), len(snap.MACs)
 		for _, p := range snap.Ports {

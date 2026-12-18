@@ -29,10 +29,11 @@
 <dt>MAC entries</dt><dd>{{.MACs}}</dd>
 </dl></section>
 {{template "informcard" .Inform}}
+{{template "updatecard" .}}
 </div>
 {{else}}
 <p class="muted">{{if eq .Store.Snapshot.State "error"}}Waiting for switch (last SNMP poll failed).{{else}}No poll data yet.{{end}}</p>
-<div class="cards">{{template "informcard" .Inform}}</div>
+<div class="cards">{{template "informcard" .Inform}}{{template "updatecard" .}}</div>
 {{end}}
 {{end}}
 
@@ -48,6 +49,11 @@
 <dt>Informs sent</dt><dd>{{.Informs}}</dd>
 </dl>{{else}}<p class="muted">Disabled</p>{{end}}
 </section>{{end}}
+
+{{define "updatecard"}}{{if or .Version .Update}}<section class="card"><h2>brocadectl</h2><dl>
+{{if .Version}}<dt>Version</dt><dd>{{.Version}}</dd>{{end}}
+{{with .Update}}<dt>Update</dt><dd>{{if eq .State "available"}}<a href="{{.ReleaseURL}}" target="_blank" rel="noopener">{{.LatestVersion}} available</a> &middot; <code>sudo brocadectl update</code>{{else if eq .State "up-to-date"}}<span class="up">Up to date</span>{{else if eq .State "idle"}}<span class="muted">Checking…</span>{{else if eq .State "error"}}<span class="muted" title="{{.LastError}}">Check failed</span>{{else}}<span class="muted">Disabled</span>{{end}}</dd>{{end}}
+</dl></section>{{end}}{{end}}
 
 {{define "portrows"}}{{range .Rows}}{{template "portrow" .}}{{end}}{{end}}
 

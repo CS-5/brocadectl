@@ -16,10 +16,11 @@ type Config struct {
 	AuthPassword string
 	AuthDisabled bool
 
-	Fake          bool // use built-in fixtures instead of a real switch
-	PollInterval  time.Duration
-	ConfigRefresh time.Duration // how often the running-config is re-read over SSH
-	DefaultVLAN   int
+	Fake                bool // use built-in fixtures instead of a real switch
+	UpdateCheckDisabled bool // disable passive GitHub release update checks in the web UI
+	PollInterval        time.Duration
+	ConfigRefresh       time.Duration // how often the running-config is re-read over SSH
+	DefaultVLAN         int
 
 	Brocade Brocade
 	Inform  Inform
@@ -55,14 +56,15 @@ type Inform struct {
 
 func Load() (*Config, error) {
 	c := &Config{
-		ListenAddr:    env("LISTEN_ADDR", ":8080"),
-		AuthUser:      env("AUTH_USER", "admin"),
-		AuthPassword:  os.Getenv("AUTH_PASSWORD"),
-		AuthDisabled:  envBool("AUTH_DISABLED"),
-		Fake:          envBool("BROCADE_FAKE"),
-		PollInterval:  envDuration("POLL_INTERVAL", 30*time.Second),
-		ConfigRefresh: envDuration("CONFIG_REFRESH", 5*time.Minute),
-		DefaultVLAN:   envInt("BROCADE_DEFAULT_VLAN", 1),
+		ListenAddr:          env("LISTEN_ADDR", ":8080"),
+		AuthUser:            env("AUTH_USER", "admin"),
+		AuthPassword:        os.Getenv("AUTH_PASSWORD"),
+		AuthDisabled:        envBool("AUTH_DISABLED"),
+		Fake:                envBool("BROCADE_FAKE"),
+		UpdateCheckDisabled: envBool("UPDATE_CHECK_DISABLED"),
+		PollInterval:        envDuration("POLL_INTERVAL", 30*time.Second),
+		ConfigRefresh:       envDuration("CONFIG_REFRESH", 5*time.Minute),
+		DefaultVLAN:         envInt("BROCADE_DEFAULT_VLAN", 1),
 		Brocade: Brocade{
 			Host:           os.Getenv("BROCADE_HOST"),
 			SNMPPort:       envInt("BROCADE_SNMP_PORT", 161),

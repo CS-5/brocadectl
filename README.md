@@ -16,6 +16,16 @@ Follow logs with:
 journalctl -u brocadectl -f
 ```
 
+## Updating
+
+```sh
+sudo brocadectl update          # download latest release, verify SHA-256, and restart service
+brocadectl update --check       # check whether a newer release is available
+brocadectl version              # print installed version
+```
+
+Release builds passively check GitHub Releases for updates and show an indicator in the web UI. Set `UPDATE_CHECK_DISABLED=true` to turn this off.
+
 ## Switch Setup
 
 On the ICX switch, enable read-only SNMP, LLDP, and SSH, then save with `write memory`:
@@ -92,6 +102,7 @@ Settings are read from environment variables (ordered from required to optional)
 | `AUTH_DISABLED` | `false` | Disable HTTP Basic Auth |
 | `POLL_INTERVAL` | `30s` | SNMP polling interval |
 | `CONFIG_REFRESH` | `5m` | How often `show running-config` is re-read over SSH |
+| `UPDATE_CHECK_DISABLED` | `false` | Disable passive GitHub release update checks in the web UI |
 | `INFORM_ENABLED` | `false` | Enable UniFi Network inform reporting |
 | `INFORM_URL` | — | Required `http(s)` URL when `INFORM_ENABLED=true` (e.g. `http://192.168.1.1:8080/inform`) |
 | `INFORM_STATE_DIR` | `./data` | Inform state directory (`/var/lib/brocadectl` in systemd, `/data` in Docker) |

@@ -86,6 +86,8 @@ jobs:
         run: go test ./...
 
       - name: Build release artifacts
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           mkdir -p dist
           targets=(
@@ -101,7 +103,7 @@ jobs:
               suffix="${goos}-${goarch}v${goarm}"
             fi
             CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" GOARM="${goarm:-}" \
-              go build -trimpath -ldflags="-s -w" -o "dist/brocadectl-${suffix}" .
+              go build -trimpath -ldflags="-s -w -X main.version=${TAG} -X main.releaseAsset=brocadectl-${suffix}" -o "dist/brocadectl-${suffix}" .
           done
           cp brocadectl.service dist/brocadectl.service
           (cd dist && sha256sum brocadectl-* brocadectl.service > checksums.txt)

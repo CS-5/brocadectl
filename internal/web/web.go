@@ -23,6 +23,7 @@ import (
 	"github.com/CS-5/brocadectl/internal/inform"
 	"github.com/CS-5/brocadectl/internal/model"
 	"github.com/CS-5/brocadectl/internal/store"
+	"github.com/CS-5/brocadectl/internal/update"
 )
 
 //go:embed templates static
@@ -35,6 +36,8 @@ type Deps struct {
 	CLI          brocade.CLI
 	Terminal     brocade.Terminal     // nil disables the browser terminal
 	Inform       func() inform.Status // nil when inform is disabled
+	Version      string
+	Update       func() update.Status // nil when update checks are disabled
 	DefaultVLAN  int
 	AuthUser     string
 	AuthPassword string
@@ -144,10 +147,19 @@ func (s *server) basicAuth(next http.Handler) http.Handler {
 	})
 }
 
+func (s *server) updateStatus() *update.Status {
+	if s.Update == nil {
+		return nil
+	}
+	st := s.Update()
+	return &st
+}
+
 type pageData struct {
 	Title, Nav string
 	Banners    []string
 	SaveState  saveState
+	Update     *update.Status
 	Data       any
 }
 
@@ -171,7 +183,7 @@ func (s *server) banners() []string {
 }
 
 func (s *server) page(w http.ResponseWriter, name, title string, data any) {
-	s.exec(w, s.pages[name], "layout", pageData{Title: title, Nav: name, Banners: s.banners(), SaveState: s.saveState(), Data: data})
+	s.exec(w, s.pages[name], "layout", pageData{Title: title, Nav: name, Banners: s.banners(), SaveState: s.saveState(), Update: s.updateStatus(), Data: data})
 }
 
 func (s *server) frag(w http.ResponseWriter, name string, data any) {
