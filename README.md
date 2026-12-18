@@ -128,3 +128,15 @@ mise run verify         # run hk checks since base branch plus unit tests
 mise run build          # build static binary at ./bin/brocadectl
 mise run hooks:install  # install git hooks via hk
 ```
+
+## Disclaimer
+
+`brocadectl` is an independent, personal project built for a specific homelab setup. It is not affiliated with, endorsed by, or supported by Brocade, Broadcom, Ruckus, CommScope, or Ubiquiti. Brocade, Ruckus, ICX, FastIron, UniFi, and any other product names are trademarks of their respective owners and are used here only to describe compatibility.
+
+- It talks to the switch only through interfaces the switch already exposes to its administrator: SNMP, the FastIron CLI over SSH, and LLDP. No vendor firmware or software was decompiled or modified, and none is included or redistributed. Sample CLI output in the built-in fake switch is captured from the author's own hardware.
+- UniFi inform support exists only so that a switch you own can appear in a UniFi Network controller you run.
+- `brocadectl` can change your switch's running configuration. It has only been tested against the author's own hardware, so preview changes before applying them and keep a backup of your configuration. Use it at your own risk; it is provided without warranty of any kind (see [LICENSE](LICENSE)).
+
+## License
+
+[MIT](LICENSE)
